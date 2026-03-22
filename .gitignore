@@ -1,0 +1,25 @@
+# Data (large, downloaded by prepare.py)
+data/
+results/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+
+# Agent-generated (not tracked)
+CLAUDE.md
+AGENTS.md
+run.log
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

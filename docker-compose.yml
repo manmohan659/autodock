@@ -1,0 +1,77 @@
+version: '3.8'
+
+# AutoDock: Autonomous Drug Discovery
+# Usage:
+#   NUM_GPUS=4 docker compose up --build        # 4 GPU workers
+#   docker compose up --build orchestrator       # Just orchestrator
+#   docker compose up --build dashboard          # Just dashboard
+
+services:
+  # Multi-GPU orchestrator (manages workers + island migration)
+  orchestrator:
+    build: .
+    command: >
+      python orchestrator.py
+        --num-gpus ${NUM_GPUS:-1}
+        --strategy ${STRATEGY:-island}
+        --db /app/results/results.db
+        --config configs/kras_g12c.yaml
+        --cycles ${MAX_CYCLES:--1}
+    volumes:
+      - autodock-results:/app/results
+      - autodock-data:/app/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+
+  # Single worker (for scaling with docker compose --scale worker=N)
+  worker:
+    build: .
+    command: >
+      python run.py
+        --gpus 0
+        --cycles ${MAX_CYCLES:--1}
+        --db /app/results/results.db
+    volumes:
+      - autodock-results:/app/results
+      - autodock-data:/app/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+    profiles:
+      - workers
+
+  # Analysis dashboard (generates plots, serves on port 8080)
+  dashboard:
+    build: .
+    command: >
+      sh -c "
+        while true; do
+          python analysis.py --db /app/results/results.db --output /app/results/plots 2>/dev/null || true;
+          sleep 300;
+        done
+      "
+    volumes:
+      - autodock-results:/app/results
+    ports:
+      - "${DASHBOARD_PORT:-8080}:8080"
+    profiles:
+      - dashboard
+
+volumes:
+  autodock-results:
+    driver: local
+  autodock-data:
+    driver: local

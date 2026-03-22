@@ -1,0 +1,9 @@
+# Known KRAS G12C inhibitors (SMILES format)
+# Verified from PubChem/ChEMBL -- DO NOT HALLUCINATE THESE
+#
+# Sotorasib (AMG 510, Lumakras): PubChem CID 137278711, ChEMBL CHEMBL4535757
+# MW=560.6, FDA approved May 2021, acrylamide warhead
+# Adagrasib (MRTX849, Krazati): PubChem CID 138611145, ChEMBL CHEMBL4594350
+# MW=604.1, FDA approved Dec 2022, fluoroacrylamide warhead
+C=CC(=O)N1CCN(c2nc(=O)n(-c3c(C)ccnc3C(C)C)c3nc(-c4c(O)cccc4F)c(F)cc23)[C@@H](C)C1	sotorasib
+C=C(F)C(=O)N1CCN(c2nc(OC[C@@H]3CCCN3C)nc3c2CCN(c2cccc4cccc(Cl)c24)C3)C[C@@H]1CC#N	adagrasib

@@ -1,0 +1,87 @@
+# Target: KRAS G12C -- one of the most important cancer mutations
+# PDB 6OIM: KRAS G12C in complex with sotorasib (AMG 510)
+# Resolution: 1.65 Angstrom, X-ray crystallography
+# Reference: Canon et al., Nature 575, 217-223 (2019)
+# Source: https://www.rcsb.org/structure/6OIM
+
+target:
+  name: "KRAS_G12C"
+  pdb_id: "6OIM"
+  chain: "A"
+  description: "KRAS G12C oncogene -- mutant GTPase driving ~13% of NSCLC"
+  mechanism: "covalent"  # Sotorasib/adagrasib form covalent bond with Cys12
+
+binding_site:
+  # Center coordinates: geometric centroid of ligand MOV (sotorasib) in 6OIM
+  # Computed from all 41 HETATM records of MOV A 303
+  # Source: https://files.rcsb.org/download/6OIM.pdb
+  center_x: 1.872
+  center_y: -8.260
+  center_z: -1.361
+  # Box size: ligand span + 10A padding (Feinstein & Brylinski, JCAMD 2015)
+  # Ligand spans: X=13.9A, Y=11.7A, Z=5.9A
+  size_x: 25.0
+  size_y: 25.0
+  size_z: 25.0
+
+docking:
+  exhaustiveness: 32
+  num_modes: 9
+  energy_range: 3.0
+  # NOTE: Vina measures NON-COVALENT interactions only.
+  # Covalent bond formation energy is scored separately via warhead_reactivity.
+  # Sotorasib scores ~-8.3 kcal/mol in Vina (non-covalent component).
+
+search:
+  time_budget_seconds: 300  # 5-min cycles, matching autoresearch
+
+scoring:
+  # Aggregation: geometric mean (not weighted sum)
+  # Rationale: geometric mean = 0 if ANY component is 0, preventing toxic
+  # molecules from being rescued by good docking. Standard in MolScore/REINVENT.
+  aggregation: "geometric_mean"
+
+  # Component weights for geometric mean (relative importance)
+  w_docking: 2.0          # Non-covalent binding affinity
+  w_qed: 1.0              # Drug-likeness
+  w_sa: 1.0               # Synthesizability
+  w_tox: 1.0              # Non-toxicity (1 - hERG probability)
+  w_warhead: 1.5           # Covalent warhead reactivity score
+
+  # Hard filters (instant disqualification -- applied BEFORE scoring)
+  max_lipinski_violations: 2    # Allow 2 violations (KRAS binders are "beyond Ro5")
+  min_mw: 150.0
+  max_mw: 700.0                 # Adagrasib = 604 Da, need headroom
+  max_herg_toxicity: 0.5        # Industry standard cutoff (not 0.7)
+
+  # Docking score normalization range (kcal/mol, Vina non-covalent)
+  # Sotorasib scores ~-8.3 in Vina studies
+  # Source: multiple published KRAS G12C docking studies
+  dock_score_best: -9.0    # maps to 1.0 (excellent non-covalent contacts)
+  dock_score_worst: -4.0   # maps to 0.0 (minimal binding)
+
+# VERIFIED known drug SMILES from PubChem/ChEMBL
+# Sotorasib: PubChem CID 137278711, ChEMBL CHEMBL4535757, MW=560.6
+# Adagrasib: PubChem CID 138611145, ChEMBL CHEMBL4594350, MW=604.1
+known_drugs:
+  sotorasib: "C=CC(=O)N1CCN(c2nc(=O)n(-c3c(C)ccnc3C(C)C)c3nc(-c4c(O)cccc4F)c(F)cc23)[C@@H](C)C1"
+  adagrasib: "C=C(F)C(=O)N1CCN(c2nc(OC[C@@H]3CCCN3C)nc3c2CCN(c2cccc4cccc(Cl)c24)C3)C[C@@H]1CC#N"
+
+# Covalent warhead fragments (for GA seeding)
+# These electrophilic groups react with Cys12 via Michael addition
+covalent_warheads:
+  - name: "acrylamide"
+    smiles: "C=CC(=O)N"
+    note: "Sotorasib warhead"
+  - name: "fluoroacrylamide"
+    smiles: "C=C(F)C(=O)N"
+    note: "Adagrasib warhead"
+  - name: "vinyl_sulfonamide"
+    smiles: "C=CS(=O)(=O)N"
+  - name: "propiolamide"
+    smiles: "C#CC(=O)N"
+  - name: "alpha_cyanoacrylamide"
+    smiles: "N#C/C=C/C(=O)N"
+    note: "Reversible covalent, lower toxicity risk"
+  - name: "chloroacetamide"
+    smiles: "ClCC(=O)N"
