@@ -30,6 +30,10 @@ NUM_GENERATIONS_PER_CYCLE = 10  # GA generations per 5-min worker cycle
 MIN_SELFIES_TOKENS = 5       # Minimum molecule size
 MAX_SELFIES_TOKENS = 80      # Maximum molecule size
 
+# Scaffold diversity settings
+NUM_SCAFFOLD_GROUPS = 8       # Explore this many different scaffold families per cycle
+CANDIDATES_PER_GROUP = 50     # Top candidates per scaffold sent to GPU for docking
+
 # ---------------------------------------------------------------------------
 # SELFIES alphabet (drug-like tokens)
 # ---------------------------------------------------------------------------
@@ -226,6 +230,132 @@ def evolve_one_generation(population: list, scores: list,
         new_population.append(fresh)
 
     return new_population[:pop_size]
+
+
+# ---------------------------------------------------------------------------
+# Scaffold-aware diverse candidate generation
+# ---------------------------------------------------------------------------
+
+def get_scaffold(smiles: str) -> str:
+    """
+    Get Murcko scaffold (core ring system) of a molecule.
+    Standard method: Bemis & Murcko, J Med Chem 39:2887-2893 (1996).
+    Built into RDKit — not our invention.
+    """
+    from rdkit.Chem.Scaffolds import MurckoScaffold
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return ""
+    try:
+        scaffold = MurckoScaffold.GetScaffoldForMol(mol)
+        return Chem.MolToSmiles(scaffold)
+    except Exception:
+        return ""
+
+
+def generate_diverse_candidates(population: list, scores: list,
+                                fragment_library: list,
+                                n_scaffold_groups: int = NUM_SCAFFOLD_GROUPS,
+                                candidates_per_group: int = CANDIDATES_PER_GROUP,
+                                ) -> tuple:
+    """
+    Two-phase diverse candidate generation for a single GPU.
+
+    Phase 1 (CPU, fast):
+      - Evolve population normally
+      - Convert all to SMILES, compute Murcko scaffolds
+      - Group by scaffold family
+      - From each scaffold group, pick the top candidates by property score
+        (QED + SA + warhead — NO docking, this is free)
+      - Ensure at least n_scaffold_groups different scaffolds are represented
+
+    Phase 2 (GPU):
+      - Return the diverse candidate set for docking
+      - The caller (worker.py) docks them all in one GPU batch
+
+    Returns:
+      (diverse_candidates, scaffold_stats)
+      where diverse_candidates = [(selfies, smiles, props, pop_idx), ...]
+      and scaffold_stats = {scaffold: count, ...}
+
+    Why this is grounded:
+      - Murcko scaffolds: standard since 1996, built into RDKit
+      - Property scores: deterministic RDKit functions
+      - We don't invent any new scoring — just use cheap scores to decide
+        what's WORTH spending GPU time on
+      - Every molecule that gets docked goes through the same score.py pipeline
+    """
+    from score import compute_properties
+
+    pop_size = len(population)
+
+    # Step 1: Evolve (standard GA, same as before)
+    new_population = evolve_one_generation(population, scores, fragment_library)
+
+    # Step 2: Convert and compute properties (CPU, microseconds per molecule)
+    candidates_by_scaffold = {}  # scaffold -> [(property_score, selfies, smiles, props, idx)]
+
+    for i, sel in enumerate(new_population):
+        smi = selfies_to_smiles(sel)
+        if smi is None:
+            continue
+
+        props = compute_properties(smi)
+        if props is None:
+            continue
+
+        # Quick property score (no docking — this is the "free" screening)
+        # Only uses QED + SA + warhead presence
+        prop_score = props["qed"] * 0.4 + ((10 - props["sa_score"]) / 9) * 0.3
+        if props.get("has_warhead", False):
+            prop_score += 0.3  # Warhead bonus
+
+        scaffold = get_scaffold(smi)
+        if scaffold not in candidates_by_scaffold:
+            candidates_by_scaffold[scaffold] = []
+        candidates_by_scaffold[scaffold].append((prop_score, sel, smi, props, i))
+
+    # Step 3: Diverse selection across scaffold families
+    # Sort scaffolds by their best candidate's property score
+    scaffold_ranking = sorted(
+        candidates_by_scaffold.keys(),
+        key=lambda s: max(c[0] for c in candidates_by_scaffold[s]),
+        reverse=True
+    )
+
+    diverse_candidates = []
+    scaffold_stats = {}
+
+    # Round-robin: take top candidates from each scaffold group
+    # This ensures no single scaffold dominates the docking batch
+    slots_remaining = candidates_per_group * n_scaffold_groups
+    scaffolds_used = scaffold_ranking[:n_scaffold_groups] if len(scaffold_ranking) >= n_scaffold_groups else scaffold_ranking
+
+    for scaffold in scaffolds_used:
+        group = sorted(candidates_by_scaffold[scaffold], key=lambda c: c[0], reverse=True)
+        take = min(candidates_per_group, len(group))
+        for j in range(take):
+            prop_score, sel, smi, props, idx = group[j]
+            diverse_candidates.append((sel, smi, props, idx))
+        scaffold_stats[scaffold] = take
+        slots_remaining -= take
+
+    # Fill remaining slots from any scaffold (best property scores first)
+    if slots_remaining > 0:
+        all_remaining = []
+        used_smiles = {c[1] for c in diverse_candidates}
+        for scaffold, group in candidates_by_scaffold.items():
+            for c in group:
+                if c[2] not in used_smiles:
+                    all_remaining.append(c)
+        all_remaining.sort(key=lambda c: c[0], reverse=True)
+        for c in all_remaining[:slots_remaining]:
+            prop_score, sel, smi, props, idx = c
+            diverse_candidates.append((sel, smi, props, idx))
+            scaffold = get_scaffold(smi)
+            scaffold_stats[scaffold] = scaffold_stats.get(scaffold, 0) + 1
+
+    return diverse_candidates, scaffold_stats, new_population
 
 
 # ---------------------------------------------------------------------------
