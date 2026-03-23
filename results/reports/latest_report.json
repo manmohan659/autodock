@@ -1,0 +1,891 @@
+{
+  "timestamp": "2026-03-23T13:31:13.792531Z",
+  "summary": {
+    "total_cycles": 113,
+    "total_molecules_scored": 458,
+    "total_positive_hits": 358,
+    "best_composite_score": 0.9553,
+    "best_smiles": "C=CC(=O)NC(=O)NC(=O)N1Cc2ccccc2-c2ccccc21",
+    "best_docking_score": -9.3,
+    "gpu": "NVIDIA H200 141GB",
+    "target": "KRAS G12C (PDB 6OIM)"
+  },
+  "benchmarks": {
+    "sotorasib": {
+      "composite": 0.682,
+      "docking": -7.4,
+      "qed": 0.359,
+      "sa": 3.8,
+      "mw": 560.6
+    },
+    "adagrasib": {
+      "composite": 0.6797,
+      "docking": -7.7,
+      "qed": 0.358,
+      "sa": 4.2,
+      "mw": 604.1
+    }
+  },
+  "top_hits": [
+    {
+      "rank": 1,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)N1Cc2ccccc2-c2ccccc21",
+      "composite": 0.9373,
+      "docking": -9.3,
+      "qed": 0.793,
+      "sa": 2.5,
+      "mw": 321.3
+    },
+    {
+      "rank": 2,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)NCc1cccc2ccccc12",
+      "composite": 0.9369,
+      "docking": -9.0,
+      "qed": 0.758,
+      "sa": 2.2,
+      "mw": 297.3
+    },
+    {
+      "rank": 3,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)NCc1ccccc1-c1ccccc1C",
+      "composite": 0.9346,
+      "docking": -9.3,
+      "qed": 0.75,
+      "sa": 2.3,
+      "mw": 337.4
+    },
+    {
+      "rank": 4,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)c1ccccncccc1Cc1ccccc1",
+      "composite": 0.9305,
+      "docking": -8.8,
+      "qed": 0.82,
+      "sa": 2.7,
+      "mw": 361.4
+    },
+    {
+      "rank": 5,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)NCc1ccccc1Cc1ccccc1",
+      "composite": 0.9293,
+      "docking": -9.0,
+      "qed": 0.733,
+      "sa": 2.2,
+      "mw": 337.4
+    },
+    {
+      "rank": 6,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)Cc1ccccncccc1Cc1ccccc1",
+      "composite": 0.9284,
+      "docking": -8.9,
+      "qed": 0.787,
+      "sa": 2.7,
+      "mw": 375.4
+    },
+    {
+      "rank": 7,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)NCCc1ccccc1-c1ccccc1",
+      "composite": 0.9266,
+      "docking": -8.9,
+      "qed": 0.733,
+      "sa": 2.2,
+      "mw": 337.4
+    },
+    {
+      "rank": 8,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)Nc1ccccc1Oc1ccccc1",
+      "composite": 0.9262,
+      "docking": -8.8,
+      "qed": 0.753,
+      "sa": 2.2,
+      "mw": 325.3
+    },
+    {
+      "rank": 9,
+      "smiles": "C=CC(=O)NC(=O)C=CC(=O)NCc1ccccc1-c1ccccc1",
+      "composite": 0.9253,
+      "docking": -8.7,
+      "qed": 0.796,
+      "sa": 2.3,
+      "mw": 334.4
+    },
+    {
+      "rank": 10,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)NCc1ccccc1-c1ccccn1",
+      "composite": 0.9247,
+      "docking": -8.9,
+      "qed": 0.749,
+      "sa": 2.4,
+      "mw": 324.3
+    },
+    {
+      "rank": 11,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)NCc1ccccnccc2ccccc12",
+      "composite": 0.9237,
+      "docking": -9.2,
+      "qed": 0.741,
+      "sa": 2.7,
+      "mw": 350.4
+    },
+    {
+      "rank": 12,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)Cc1ccccc1-c1ccccc1",
+      "composite": 0.9214,
+      "docking": -8.4,
+      "qed": 0.852,
+      "sa": 2.1,
+      "mw": 308.3
+    },
+    {
+      "rank": 13,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)NCc1ccccc1-c1ccccc1",
+      "composite": 0.9175,
+      "docking": -8.7,
+      "qed": 0.756,
+      "sa": 2.2,
+      "mw": 323.4
+    },
+    {
+      "rank": 14,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)NCC=Cc1ccccc1-c1ccccc1",
+      "composite": 0.9152,
+      "docking": -8.8,
+      "qed": 0.725,
+      "sa": 2.5,
+      "mw": 349.4
+    },
+    {
+      "rank": 15,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)NCc1ccccc1C1=CC1=CC=CC",
+      "composite": 0.9128,
+      "docking": -9.3,
+      "qed": 0.722,
+      "sa": 3.1,
+      "mw": 337.4
+    },
+    {
+      "rank": 16,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)NCC=Cc1ccccc1Cc1ccccc1",
+      "composite": 0.9064,
+      "docking": -8.8,
+      "qed": 0.69,
+      "sa": 2.5,
+      "mw": 363.4
+    },
+    {
+      "rank": 17,
+      "smiles": "C=CC(=O)NC(=O)NCCc1ccccncccc1[N+]=C1C=CC=CC1",
+      "composite": 0.9033,
+      "docking": -8.8,
+      "qed": 0.79,
+      "sa": 3.7,
+      "mw": 362.4
+    },
+    {
+      "rank": 18,
+      "smiles": "C=CC(=O)NC(=O)NCc1ccccncccc1Cc1ccccc1",
+      "composite": 0.899,
+      "docking": -8.7,
+      "qed": 0.815,
+      "sa": 2.6,
+      "mw": 347.4
+    },
+    {
+      "rank": 19,
+      "smiles": "C=CC(=O)NC(=O)NC(=O)NCC=Cc1ccncc1-c1ccccc1",
+      "composite": 0.8989,
+      "docking": -8.6,
+      "qed": 0.721,
+      "sa": 2.7,
+      "mw": 350.4
+    },
+    {
+      "rank": 20,
+      "smiles": "C=CC(=O)NC(=O)NCC(=O)NCc1ccccncccc1Cc1ccccc1",
+      "composite": 0.8989,
+      "docking": -9.3,
+      "qed": 0.617,
+      "sa": 2.7,
+      "mw": 404.5
+    }
+  ],
+  "cycle_history": [
+    {
+      "cycle": 0,
+      "best_score": 0.6135,
+      "docked": 774,
+      "diversity": 0.75
+    },
+    {
+      "cycle": 1,
+      "best_score": 0.6135,
+      "docked": 430,
+      "diversity": 0.72
+    },
+    {
+      "cycle": 2,
+      "best_score": 0.6135,
+      "docked": 417,
+      "diversity": 0.69
+    },
+    {
+      "cycle": 3,
+      "best_score": null,
+      "docked": 417,
+      "diversity": 0.77
+    },
+    {
+      "cycle": 4,
+      "best_score": 0.6135,
+      "docked": 351,
+      "diversity": 0.69
+    },
+    {
+      "cycle": 5,
+      "best_score": 0.6225,
+      "docked": 401,
+      "diversity": 0.68
+    },
+    {
+      "cycle": 6,
+      "best_score": null,
+      "docked": 403,
+      "diversity": 0.74
+    },
+    {
+      "cycle": 7,
+      "best_score": 0.6118,
+      "docked": 342,
+      "diversity": 0.68
+    },
+    {
+      "cycle": 8,
+      "best_score": null,
+      "docked": 411,
+      "diversity": 0.76
+    },
+    {
+      "cycle": 9,
+      "best_score": 0.624,
+      "docked": 354,
+      "diversity": 0.71
+    },
+    {
+      "cycle": 10,
+      "best_score": null,
+      "docked": 401,
+      "diversity": 0.78
+    },
+    {
+      "cycle": 11,
+      "best_score": 0.6289,
+      "docked": 376,
+      "diversity": 0.69
+    },
+    {
+      "cycle": 12,
+      "best_score": null,
+      "docked": 406,
+      "diversity": 0.78
+    },
+    {
+      "cycle": 13,
+      "best_score": 0.6321,
+      "docked": 365,
+      "diversity": 0.69
+    },
+    {
+      "cycle": 14,
+      "best_score": 0.6302,
+      "docked": 398,
+      "diversity": 0.68
+    },
+    {
+      "cycle": 15,
+      "best_score": null,
+      "docked": 414,
+      "diversity": 0.76
+    },
+    {
+      "cycle": 16,
+      "best_score": 0.6406,
+      "docked": 367,
+      "diversity": 0.64
+    },
+    {
+      "cycle": 17,
+      "best_score": 0.6321,
+      "docked": 414,
+      "diversity": 0.61
+    },
+    {
+      "cycle": 18,
+      "best_score": 0.6411,
+      "docked": 419,
+      "diversity": 0.54
+    },
+    {
+      "cycle": 19,
+      "best_score": null,
+      "docked": 417,
+      "diversity": 0.67
+    },
+    {
+      "cycle": 20,
+      "best_score": 0.644,
+      "docked": 371,
+      "diversity": 0.63
+    },
+    {
+      "cycle": 21,
+      "best_score": 0.641,
+      "docked": 422,
+      "diversity": 0.59
+    },
+    {
+      "cycle": 22,
+      "best_score": 0.6446,
+      "docked": 427,
+      "diversity": 0.54
+    },
+    {
+      "cycle": 23,
+      "best_score": null,
+      "docked": 433,
+      "diversity": 0.68
+    },
+    {
+      "cycle": 24,
+      "best_score": 0.6429,
+      "docked": 376,
+      "diversity": 0.58
+    },
+    {
+      "cycle": 25,
+      "best_score": 0.6429,
+      "docked": 420,
+      "diversity": 0.52
+    },
+    {
+      "cycle": 26,
+      "best_score": null,
+      "docked": 432,
+      "diversity": 0.63
+    },
+    {
+      "cycle": 27,
+      "best_score": 0.6429,
+      "docked": 379,
+      "diversity": 0.62
+    },
+    {
+      "cycle": 28,
+      "best_score": null,
+      "docked": 433,
+      "diversity": 0.69
+    },
+    {
+      "cycle": 29,
+      "best_score": 0.7899,
+      "docked": 381,
+      "diversity": 0.6
+    },
+    {
+      "cycle": 30,
+      "best_score": null,
+      "docked": 425,
+      "diversity": 0.71
+    },
+    {
+      "cycle": 31,
+      "best_score": null,
+      "docked": 370,
+      "diversity": 0.73
+    },
+    {
+      "cycle": 32,
+      "best_score": 0.6515,
+      "docked": 339,
+      "diversity": 0.66
+    },
+    {
+      "cycle": 33,
+      "best_score": 0.6475,
+      "docked": 418,
+      "diversity": 0.61
+    },
+    {
+      "cycle": 34,
+      "best_score": null,
+      "docked": 437,
+      "diversity": 0.72
+    },
+    {
+      "cycle": 35,
+      "best_score": 0.6904,
+      "docked": 392,
+      "diversity": 0.63
+    },
+    {
+      "cycle": 36,
+      "best_score": 0.6732,
+      "docked": 436,
+      "diversity": 0.56
+    },
+    {
+      "cycle": 37,
+      "best_score": null,
+      "docked": 443,
+      "diversity": 0.71
+    },
+    {
+      "cycle": 38,
+      "best_score": 0.7352,
+      "docked": 405,
+      "diversity": 0.62
+    },
+    {
+      "cycle": 39,
+      "best_score": 0.7255,
+      "docked": 441,
+      "diversity": 0.61
+    },
+    {
+      "cycle": 40,
+      "best_score": null,
+      "docked": 429,
+      "diversity": 0.73
+    },
+    {
+      "cycle": 41,
+      "best_score": 0.8424,
+      "docked": 403,
+      "diversity": 0.67
+    },
+    {
+      "cycle": 42,
+      "best_score": 0.8698,
+      "docked": 443,
+      "diversity": 0.63
+    },
+    {
+      "cycle": 43,
+      "best_score": null,
+      "docked": 440,
+      "diversity": 0.76
+    },
+    {
+      "cycle": 44,
+      "best_score": 0.8749,
+      "docked": 399,
+      "diversity": 0.69
+    },
+    {
+      "cycle": 45,
+      "best_score": 0.8764,
+      "docked": 425,
+      "diversity": 0.63
+    },
+    {
+      "cycle": 46,
+      "best_score": null,
+      "docked": 430,
+      "diversity": 0.77
+    },
+    {
+      "cycle": 47,
+      "best_score": 0.9131,
+      "docked": 390,
+      "diversity": 0.7
+    },
+    {
+      "cycle": 48,
+      "best_score": null,
+      "docked": 432,
+      "diversity": 0.78
+    },
+    {
+      "cycle": 49,
+      "best_score": 0.912,
+      "docked": 402,
+      "diversity": 0.7
+    },
+    {
+      "cycle": 50,
+      "best_score": 0.9127,
+      "docked": 427,
+      "diversity": 0.65
+    },
+    {
+      "cycle": 51,
+      "best_score": 0.912,
+      "docked": 439,
+      "diversity": 0.63
+    },
+    {
+      "cycle": 52,
+      "best_score": null,
+      "docked": 441,
+      "diversity": 0.73
+    },
+    {
+      "cycle": 53,
+      "best_score": 0.913,
+      "docked": 393,
+      "diversity": 0.63
+    },
+    {
+      "cycle": 54,
+      "best_score": 0.9169,
+      "docked": 440,
+      "diversity": 0.63
+    },
+    {
+      "cycle": 55,
+      "best_score": 0.9284,
+      "docked": 442,
+      "diversity": 0.64
+    },
+    {
+      "cycle": 56,
+      "best_score": null,
+      "docked": 433,
+      "diversity": 0.73
+    },
+    {
+      "cycle": 57,
+      "best_score": 0.9376,
+      "docked": 394,
+      "diversity": 0.68
+    },
+    {
+      "cycle": 58,
+      "best_score": null,
+      "docked": 439,
+      "diversity": 0.72
+    },
+    {
+      "cycle": 59,
+      "best_score": null,
+      "docked": 418,
+      "diversity": 0.75
+    },
+    {
+      "cycle": 60,
+      "best_score": 0.9329,
+      "docked": 396,
+      "diversity": 0.62
+    },
+    {
+      "cycle": 61,
+      "best_score": null,
+      "docked": 435,
+      "diversity": 0.76
+    },
+    {
+      "cycle": 62,
+      "best_score": 0.9376,
+      "docked": 400,
+      "diversity": 0.64
+    },
+    {
+      "cycle": 63,
+      "best_score": null,
+      "docked": 412,
+      "diversity": 0.73
+    },
+    {
+      "cycle": 64,
+      "best_score": 0.9376,
+      "docked": 383,
+      "diversity": 0.6
+    },
+    {
+      "cycle": 65,
+      "best_score": null,
+      "docked": 443,
+      "diversity": 0.71
+    },
+    {
+      "cycle": 66,
+      "best_score": 0.9335,
+      "docked": 402,
+      "diversity": 0.62
+    },
+    {
+      "cycle": 67,
+      "best_score": null,
+      "docked": 436,
+      "diversity": 0.69
+    },
+    {
+      "cycle": 68,
+      "best_score": null,
+      "docked": 390,
+      "diversity": 0.75
+    },
+    {
+      "cycle": 69,
+      "best_score": 0.9376,
+      "docked": 343,
+      "diversity": 0.66
+    },
+    {
+      "cycle": 70,
+      "best_score": null,
+      "docked": 434,
+      "diversity": 0.73
+    },
+    {
+      "cycle": 71,
+      "best_score": 0.9376,
+      "docked": 386,
+      "diversity": 0.63
+    },
+    {
+      "cycle": 72,
+      "best_score": 0.9366,
+      "docked": 433,
+      "diversity": 0.59
+    },
+    {
+      "cycle": 73,
+      "best_score": null,
+      "docked": 416,
+      "diversity": 0.7
+    },
+    {
+      "cycle": 74,
+      "best_score": 0.9376,
+      "docked": 380,
+      "diversity": 0.63
+    },
+    {
+      "cycle": 75,
+      "best_score": null,
+      "docked": 437,
+      "diversity": 0.69
+    },
+    {
+      "cycle": 76,
+      "best_score": null,
+      "docked": 394,
+      "diversity": 0.75
+    },
+    {
+      "cycle": 77,
+      "best_score": 0.9376,
+      "docked": 374,
+      "diversity": 0.7
+    },
+    {
+      "cycle": 78,
+      "best_score": 0.9376,
+      "docked": 413,
+      "diversity": 0.63
+    },
+    {
+      "cycle": 79,
+      "best_score": null,
+      "docked": 434,
+      "diversity": 0.73
+    },
+    {
+      "cycle": 80,
+      "best_score": null,
+      "docked": 382,
+      "diversity": 0.71
+    },
+    {
+      "cycle": 81,
+      "best_score": 0.9376,
+      "docked": 356,
+      "diversity": 0.65
+    },
+    {
+      "cycle": 82,
+      "best_score": null,
+      "docked": 428,
+      "diversity": 0.74
+    },
+    {
+      "cycle": 83,
+      "best_score": 0.9376,
+      "docked": 376,
+      "diversity": 0.65
+    },
+    {
+      "cycle": 84,
+      "best_score": 0.9376,
+      "docked": 425,
+      "diversity": 0.59
+    },
+    {
+      "cycle": 85,
+      "best_score": 0.9376,
+      "docked": 429,
+      "diversity": 0.55
+    },
+    {
+      "cycle": 86,
+      "best_score": 0.9376,
+      "docked": 406,
+      "diversity": 0.57
+    },
+    {
+      "cycle": 87,
+      "best_score": 0.9376,
+      "docked": 421,
+      "diversity": 0.57
+    },
+    {
+      "cycle": 88,
+      "best_score": 0.9376,
+      "docked": 426,
+      "diversity": 0.54
+    },
+    {
+      "cycle": 89,
+      "best_score": 0.9376,
+      "docked": 427,
+      "diversity": 0.53
+    },
+    {
+      "cycle": 90,
+      "best_score": 0.9376,
+      "docked": 431,
+      "diversity": 0.53
+    },
+    {
+      "cycle": 91,
+      "best_score": 0.9376,
+      "docked": 437,
+      "diversity": 0.56
+    },
+    {
+      "cycle": 92,
+      "best_score": 0.9376,
+      "docked": 419,
+      "diversity": 0.54
+    },
+    {
+      "cycle": 93,
+      "best_score": 0.9376,
+      "docked": 420,
+      "diversity": 0.51
+    },
+    {
+      "cycle": 94,
+      "best_score": 0.9376,
+      "docked": 444,
+      "diversity": 0.54
+    },
+    {
+      "cycle": 95,
+      "best_score": 0.9376,
+      "docked": 429,
+      "diversity": 0.55
+    },
+    {
+      "cycle": 96,
+      "best_score": 0.9376,
+      "docked": 423,
+      "diversity": 0.55
+    },
+    {
+      "cycle": 97,
+      "best_score": 0.9376,
+      "docked": 437,
+      "diversity": 0.53
+    },
+    {
+      "cycle": 98,
+      "best_score": 0.9376,
+      "docked": 412,
+      "diversity": 0.58
+    },
+    {
+      "cycle": 99,
+      "best_score": 0.9376,
+      "docked": 416,
+      "diversity": 0.61
+    },
+    {
+      "cycle": 100,
+      "best_score": 0.9376,
+      "docked": 412,
+      "diversity": 0.59
+    },
+    {
+      "cycle": 101,
+      "best_score": 0.9376,
+      "docked": 432,
+      "diversity": 0.57
+    },
+    {
+      "cycle": 102,
+      "best_score": 0.9376,
+      "docked": 419,
+      "diversity": 0.58
+    },
+    {
+      "cycle": 103,
+      "best_score": 0.9376,
+      "docked": 424,
+      "diversity": 0.56
+    },
+    {
+      "cycle": 104,
+      "best_score": 0.9376,
+      "docked": 428,
+      "diversity": 0.54
+    },
+    {
+      "cycle": 105,
+      "best_score": 0.9538,
+      "docked": 420,
+      "diversity": 0.55
+    },
+    {
+      "cycle": 106,
+      "best_score": 0.9376,
+      "docked": 426,
+      "diversity": 0.55
+    },
+    {
+      "cycle": 107,
+      "best_score": 0.9538,
+      "docked": 432,
+      "diversity": 0.54
+    },
+    {
+      "cycle": 108,
+      "best_score": 0.9551,
+      "docked": 438,
+      "diversity": 0.53
+    },
+    {
+      "cycle": 109,
+      "best_score": 0.9512,
+      "docked": 432,
+      "diversity": 0.54
+    },
+    {
+      "cycle": 110,
+      "best_score": 0.9479,
+      "docked": 438,
+      "diversity": 0.54
+    },
+    {
+      "cycle": 111,
+      "best_score": 0.951,
+      "docked": 426,
+      "diversity": 0.58
+    },
+    {
+      "cycle": 112,
+      "best_score": 0.9553,
+      "docked": 435,
+      "diversity": 0.6
+    }
+  ]
+}

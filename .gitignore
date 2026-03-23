@@ -1,6 +1,12 @@
 # Data (large, downloaded by prepare.py)
 data/
-results/
+results/*
+
+# Track reports (evidence for paper)
+!results/reports/
+!results/reports/*.png
+!results/reports/*.json
+!results/reports/*.txt
 
 # Python
 __pycache__/
