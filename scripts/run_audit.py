@@ -1,66 +1,161 @@
-"""Academic-grade audit of autodock results. Verifies every claim."""
+"""Fail-closed audit for AutoDock run snapshots."""
+
+import argparse
+import json
 import os
 import sys
+from pathlib import Path
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-import sqlite3
-from datetime import datetime
 
-conn = sqlite3.connect(os.path.join(PROJECT_ROOT, "results", "results.db"))
+from ledger import load_run_record, update_run_manifest
+from provenance import refresh_snapshot_manifest, utc_now_iso
+from reporting import build_run_report_data, validate_report_payload
 
-print("AUTODOCK AUDIT REPORT")
-print("Generated: %s UTC" % datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"))
-print("=" * 60)
 
-from rdkit import Chem
-from rdkit.Chem import AllChem, Descriptors, QED, DataStructs
+def _chemical_checks(report: dict) -> tuple[list[str], list[str]]:
+    errors = []
+    lines = []
+    try:
+        from rdkit import Chem, DataStructs
+        from rdkit.Chem import AllChem, Descriptors, QED
+    except Exception as exc:
+        return [f"RDKit is required for chemical audit checks: {exc}"], lines
 
-rows = conn.execute("""
-    SELECT smiles, composite_score, docking_score, qed, sa_score, mw
-    FROM molecules WHERE composite_score > 0
-    ORDER BY composite_score DESC LIMIT 10
-""").fetchall()
+    benchmark_scores = report["benchmarks"]["scores"]
+    benchmark_fps = {}
+    for name, row in benchmark_scores.items():
+        smiles = row.get("smiles")
+        mol = Chem.MolFromSmiles(smiles) if smiles else None
+        if mol is not None:
+            benchmark_fps[name] = AllChem.GetMorganFingerprintAsBitVect(mol, 2, nBits=2048)
 
-soto_smi = "C=CC(=O)N1CCN(c2nc(=O)n(-c3c(C)ccnc3C(C)C)c3nc(-c4c(O)cccc4F)c(F)cc23)[C@@H](C)C1"
-soto_mol = Chem.MolFromSmiles(soto_smi)
-soto_fp = AllChem.GetMorganFingerprintAsBitVect(soto_mol, 2, nBits=2048)
-acrylamide = Chem.MolFromSmarts("[CH2]=[CH]C(=O)[NH,N]")
+    lines.append("TOP HITS (RDKit cross-check):")
+    for hit in report["top_hits"][:10]:
+        smi = hit["smiles"]
+        mol = Chem.MolFromSmiles(smi)
+        if mol is None:
+            errors.append(f"Top hit is not RDKit-parseable: {smi}")
+            continue
 
-print("\nTOP 10 HITS (independently verified):")
-for i, (smi, comp, dock, qed_val, sa, mw) in enumerate(rows, 1):
-    mol = Chem.MolFromSmiles(smi)
-    mw_check = Descriptors.MolWt(mol) if mol else 0
-    qed_check = QED.qed(mol) if mol else 0
-    has_wh = mol.HasSubstructMatch(acrylamide) if mol and acrylamide else False
-    fp = AllChem.GetMorganFingerprintAsBitVect(mol, 2, nBits=2048) if mol else None
-    tanimoto = DataStructs.TanimotoSimilarity(soto_fp, fp) if fp else 0
+        mw_check = Descriptors.MolWt(mol)
+        qed_check = QED.qed(mol)
+        if hit.get("mw") is not None and abs(hit["mw"] - mw_check) > 1.0:
+            errors.append(f"MW mismatch for {smi}")
+        if hit.get("qed") is not None and abs(hit["qed"] - qed_check) > 0.02:
+            errors.append(f"QED mismatch for {smi}")
 
-    print("  %2d. score=%.4f dock=%.1f qed=%.3f sa=%.1f mw=%.1f" % (
-        i, comp, dock or 0, qed_val, sa, mw))
-    print("      SMILES: %s" % smi)
-    print("      Valid=%s MW_ok=%s QED_ok=%s Warhead=%s Tanimoto=%.3f Novel=%s" % (
-        mol is not None, abs(mw - mw_check) < 1, abs(qed_val - qed_check) < 0.01,
-        has_wh, tanimoto, tanimoto < 0.7))
+        fp = AllChem.GetMorganFingerprintAsBitVect(mol, 2, nBits=2048)
+        best_sim = 0.0
+        best_name = None
+        for name, benchmark_fp in benchmark_fps.items():
+            sim = DataStructs.TanimotoSimilarity(fp, benchmark_fp)
+            if sim > best_sim:
+                best_sim = sim
+                best_name = name
 
-total = conn.execute("SELECT COUNT(*) FROM molecules").fetchone()[0]
-positive = conn.execute("SELECT COUNT(*) FROM molecules WHERE composite_score > 0").fetchone()[0]
-flagged = conn.execute("SELECT COUNT(*) FROM molecules WHERE composite_score = -999").fetchone()[0]
-cycles = conn.execute("SELECT COUNT(*) FROM cycles").fetchone()[0]
-dock_range = conn.execute(
-    "SELECT MIN(docking_score), MAX(docking_score) FROM molecules WHERE docking_score IS NOT NULL"
-).fetchone()
+        lines.append(
+            f"  rank={hit['rank']:>2} score={hit['composite']:.4f} "
+            f"mw={mw_check:.1f} qed={qed_check:.3f} "
+            f"max_tanimoto={best_sim:.3f} ref={best_name or 'n/a'}"
+        )
 
-print("\nDATABASE INTEGRITY:")
-print("  Total molecules: %d" % total)
-print("  Positive score: %d" % positive)
-print("  Flagged bogus: %d" % flagged)
-print("  Total cycles: %d" % cycles)
-if dock_range[0]:
-    print("  Docking range: %.1f to %.1f kcal/mol" % (dock_range[0], dock_range[1]))
-print("  Unique SMILES: %d" % conn.execute(
-    "SELECT COUNT(DISTINCT smiles) FROM molecules WHERE composite_score > 0").fetchone()[0])
+    return errors, lines
 
-print("\nREFERENCE (same pipeline):")
-print("  Sotorasib:  composite=0.6820 dock=-7.4 qed=0.359 sa=3.8 mw=560.6")
-print("  Adagrasib:  composite=0.6797 dock=-7.7 qed=0.358 sa=4.2 mw=604.1")
-conn.close()
+
+def run_audit(db_path: str, run_id: str | None = None, report_path: str | None = None,
+              audit_path: str | None = None, snapshot_dir: str | None = None) -> tuple[str, int]:
+    derived = build_run_report_data(db_path, run_id)
+    errors = validate_report_payload(derived)
+    report_lines = [
+        "AUTODOCK AUDIT REPORT",
+        f"Generated: {utc_now_iso()}",
+        "=" * 60,
+        f"Run ID: {derived['run']['run_id']}",
+        f"Total event rows: {derived['summary']['total_event_count']}",
+        f"Total scored events: {derived['summary']['total_scored_events']}",
+        f"Total docking events: {derived['summary']['total_docking_events']}",
+        f"Positive event count: {derived['summary']['positive_event_count']}",
+        f"Unique canonical SMILES: {derived['summary']['unique_canonical_smiles']}",
+    ]
+
+    if report_path:
+        report_file = Path(report_path)
+        if not report_file.exists():
+            errors.append(f"Report file not found: {report_file}")
+        else:
+            rendered = json.loads(report_file.read_text(encoding="utf-8"))
+            rendered_errors = validate_report_payload(rendered)
+            errors.extend(rendered_errors)
+            if rendered.get("summary", {}).get("best_composite_score") != derived["summary"]["best_composite_score"]:
+                errors.append("Rendered report best_composite_score does not match ledger-derived value.")
+            if rendered.get("summary", {}).get("best_smiles") != derived["summary"]["best_smiles"]:
+                errors.append("Rendered report best_smiles does not match ledger-derived value.")
+
+    chemical_errors, chemical_lines = _chemical_checks(derived)
+    errors.extend(chemical_errors)
+    report_lines.extend(["", *chemical_lines])
+
+    benchmarks = derived["benchmarks"]
+    report_lines.extend(
+        [
+            "",
+            "BENCHMARK MANIFEST:",
+            f"  path: {load_run_record(db_path, derived['run']['run_id']).get('benchmark_path')}",
+            f"  config_hash: {benchmarks['metadata'].get('config_hash')}",
+            f"  receptor_hash: {benchmarks['metadata'].get('receptor_hash')}",
+            f"  git_sha: {benchmarks['metadata'].get('git_sha')}",
+        ]
+    )
+
+    if errors:
+        report_lines.extend(["", "FAILURES:"])
+        for item in errors:
+            report_lines.append(f"  - {item}")
+    else:
+        report_lines.extend(["", "STATUS:", "  PASS"])
+
+    text = "\n".join(report_lines) + "\n"
+
+    if audit_path:
+        audit_file = Path(audit_path)
+        audit_file.parent.mkdir(parents=True, exist_ok=True)
+        audit_file.write_text(text, encoding="utf-8")
+
+    if snapshot_dir:
+        run_record = load_run_record(db_path, derived["run"]["run_id"])
+        manifest = refresh_snapshot_manifest(
+            snapshot_dir=snapshot_dir,
+            run_record=run_record,
+            db_path=db_path,
+            extra_artifacts=[
+                ("report_json", report_path),
+                ("audit_text", audit_path),
+                ("progress_chart", Path(snapshot_dir) / "progress.png"),
+                ("comparison_chart", Path(snapshot_dir) / "comparison.png"),
+            ],
+        )
+        update_run_manifest(db_path, derived["run"]["run_id"], manifest["manifest_path"], manifest["manifest_hash"])
+
+    return text, 1 if errors else 0
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--db", default=os.path.join(PROJECT_ROOT, "results", "results.db"))
+    parser.add_argument("--run-id", default=None)
+    parser.add_argument("--report", default=None)
+    parser.add_argument("--audit-path", default=None)
+    parser.add_argument("--snapshot-dir", default=None)
+    args = parser.parse_args()
+
+    audit_text, exit_code = run_audit(
+        db_path=args.db,
+        run_id=args.run_id,
+        report_path=args.report,
+        audit_path=args.audit_path,
+        snapshot_dir=args.snapshot_dir,
+    )
+    sys.stdout.write(audit_text)
+    raise SystemExit(exit_code)

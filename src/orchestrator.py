@@ -43,9 +43,10 @@ class GPUMonitor:
     Triggers corrective actions when resources are underutilized.
     """
 
-    def __init__(self, num_gpus: int, db_path: str):
+    def __init__(self, num_gpus: int, db_path: str, run_id: str):
         self.num_gpus = num_gpus
         self.db_path = db_path
+        self.run_id = run_id
         # History for trend detection
         self.gpu_util_history = defaultdict(list)   # gpu_id -> [util%, ...]
         self.throughput_history = defaultdict(list)  # gpu_id -> [mols_docked, ...]
@@ -105,17 +106,19 @@ class GPUMonitor:
                 SELECT worker_id, cycle_id, molecules_docked, best_composite_score,
                        population_diversity, wall_time_seconds
                 FROM cycles
-                WHERE id IN (
-                    SELECT id FROM cycles ORDER BY id DESC LIMIT ?
+                WHERE run_id = ?
+                AND id IN (
+                    SELECT id FROM cycles WHERE run_id = ? ORDER BY id DESC LIMIT ?
                 )
                 ORDER BY worker_id, cycle_id
-            """, (self.num_gpus * 5,)).fetchall()
+            """, (self.run_id, self.run_id, self.num_gpus * 5,)).fetchall()
 
             # Global best over time
             best_rows = conn.execute("""
                 SELECT timestamp, best_composite_score
-                FROM cycles ORDER BY id DESC LIMIT 20
-            """).fetchall()
+                FROM cycles WHERE run_id = ?
+                ORDER BY id DESC LIMIT 20
+            """, (self.run_id,)).fetchall()
 
             conn.close()
 
@@ -391,20 +394,41 @@ def migrate_top_molecules(pop_dir: str, source_gpu: int, dest_gpu: int, n: int =
 # Progress reporting
 # ---------------------------------------------------------------------------
 
-def report_progress(db_path: str, num_gpus: int, monitor: GPUMonitor = None):
+def report_progress(db_path: str, num_gpus: int, run_id: str, monitor: GPUMonitor = None):
     """Print global progress report with GPU utilization."""
     try:
         conn = sqlite3.connect(db_path)
         row = conn.execute(
-            "SELECT smiles, composite_score FROM molecules ORDER BY composite_score DESC LIMIT 1"
+            """
+            SELECT smiles, composite_score
+            FROM molecule_best_per_run
+            WHERE run_id = ?
+            ORDER BY composite_score DESC, id DESC
+            LIMIT 1
+            """,
+            (run_id,),
         ).fetchone()
-        total = conn.execute("SELECT COUNT(*) FROM molecules").fetchone()[0]
+        total = conn.execute(
+            "SELECT COUNT(*) FROM molecule_events WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()[0]
         per_worker = conn.execute(
-            "SELECT worker_id, COUNT(*), MAX(composite_score) FROM molecules GROUP BY worker_id"
+            """
+            SELECT worker_id, COUNT(*), MAX(composite_score)
+            FROM molecule_events
+            WHERE run_id = ?
+            GROUP BY worker_id
+            """,
+            (run_id,),
         ).fetchall()
         recent = conn.execute(
-            "SELECT worker_id, cycle_id, best_composite_score, molecules_docked, wall_time_seconds "
-            "FROM cycles ORDER BY id DESC LIMIT 5"
+            """
+            SELECT worker_id, cycle_id, best_composite_score, molecules_docked, wall_time_seconds
+            FROM cycles
+            WHERE run_id = ?
+            ORDER BY id DESC LIMIT 5
+            """,
+            (run_id,),
         ).fetchall()
         conn.close()
 
@@ -413,7 +437,8 @@ def report_progress(db_path: str, num_gpus: int, monitor: GPUMonitor = None):
         print("=" * 70)
         if row:
             print(f"  Global best:  {row[1]:.6f}  |  {row[0][:60]}")
-        print(f"  Total molecules in DB: {total:,}")
+        print(f"  Run ID: {run_id}")
+        print(f"  Total event rows: {total:,}")
 
         # GPU utilization
         if monitor:
@@ -453,13 +478,15 @@ def report_progress(db_path: str, num_gpus: int, monitor: GPUMonitor = None):
 # Worker process wrapper
 # ---------------------------------------------------------------------------
 
-def worker_process(gpu_id: int, db_path: str, config_path: str, max_cycles: int):
+def worker_process(gpu_id: int, db_path: str, config_path: str, max_cycles: int,
+                   run_context: dict | None = None):
     """Entry point for worker subprocess."""
     os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
     with open(config_path) as f:
         config = yaml.safe_load(f)
     from worker import worker_loop
-    worker_loop(gpu_id, db_path, config, max_cycles)
+    config["_config_path"] = config_path
+    worker_loop(gpu_id, db_path, config, max_cycles, run_context)
 
 
 # ---------------------------------------------------------------------------
@@ -469,7 +496,9 @@ def worker_process(gpu_id: int, db_path: str, config_path: str, max_cycles: int)
 def run_orchestrator(num_gpus: int, strategy: str, db_path: str,
                      config_path: str, max_cycles: int = -1,
                      migration_interval: int = 600,
-                     migration_size: int = 10):
+                     migration_size: int = 10,
+                     run_context: dict | None = None,
+                     gpu_ids: list[int] | None = None):
     """
     Launch workers and coordinate with active monitoring.
 
@@ -479,16 +508,19 @@ def run_orchestrator(num_gpus: int, strategy: str, db_path: str,
     3. Detects score stagnation
     4. Takes corrective action when problems are found
     """
-    from worker import init_database
+    from ledger import init_database
     init_database(db_path)
 
-    pop_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "results", "populations")
+    run_context = dict(run_context or {})
+    run_id = run_context.get("run_id", "legacy-run")
+    gpu_ids = list(gpu_ids or range(num_gpus))
+    project_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+
+    pop_dir = os.path.join(project_root, "results", "populations", run_id)
     os.makedirs(pop_dir, exist_ok=True)
 
     # Load fragment library for injection actions
-    frag_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             "data", "fragments", "fragments.pkl")
+    frag_path = os.path.join(project_root, "data", "fragments", "fragments.pkl")
     fragment_library = []
     if os.path.exists(frag_path):
         with open(frag_path, "rb") as f:
@@ -496,15 +528,17 @@ def run_orchestrator(num_gpus: int, strategy: str, db_path: str,
 
     with open(config_path) as f:
         config = yaml.safe_load(f)
+    config["_config_path"] = config_path
 
     # Initialize monitor
-    monitor = GPUMonitor(num_gpus, db_path)
+    monitor = GPUMonitor(num_gpus, db_path, run_id)
 
     print(f"AutoDock Orchestrator")
     print(f"  GPUs: {num_gpus}")
     print(f"  Strategy: {strategy}")
     print(f"  Database: {db_path}")
     print(f"  Config: {config_path}")
+    print(f"  Run ID: {run_id}")
     print(f"  Max cycles: {'infinite' if max_cycles == -1 else max_cycles}")
     print(f"  Active monitoring: ON")
     print(f"    GPU utilization threshold: {monitor.LOW_GPU_UTIL}%")
@@ -517,10 +551,10 @@ def run_orchestrator(num_gpus: int, strategy: str, db_path: str,
 
     # Launch workers
     processes = []
-    for gpu_id in range(num_gpus):
+    for gpu_id in gpu_ids:
         p = multiprocessing.Process(
             target=worker_process,
-            args=(gpu_id, db_path, config_path, max_cycles),
+            args=(gpu_id, db_path, config_path, max_cycles, run_context),
             name=f"worker-gpu{gpu_id}",
             daemon=True,
         )
@@ -550,18 +584,19 @@ def run_orchestrator(num_gpus: int, strategy: str, db_path: str,
             time.sleep(10)
 
             # Check worker health -- restart crashed workers
-            for i, p in enumerate(processes):
+            for idx, p in enumerate(processes):
+                gpu_id = gpu_ids[idx]
                 if not p.is_alive() and not shutdown_requested:
-                    print(f"  WARNING: Worker {i} (PID {p.pid}) died! Restarting...")
+                    print(f"  WARNING: Worker {gpu_id} (PID {p.pid}) died! Restarting...")
                     p = multiprocessing.Process(
                         target=worker_process,
-                        args=(i, db_path, config_path, max_cycles),
-                        name=f"worker-gpu{i}",
+                        args=(gpu_id, db_path, config_path, max_cycles, run_context),
+                        name=f"worker-gpu{gpu_id}",
                         daemon=True,
                     )
                     p.start()
-                    processes[i] = p
-                    print(f"  Restarted worker {i} (PID {p.pid})")
+                    processes[idx] = p
+                    print(f"  Restarted worker {gpu_id} (PID {p.pid})")
 
             now = time.time()
 
@@ -575,17 +610,17 @@ def run_orchestrator(num_gpus: int, strategy: str, db_path: str,
             # --- Island migration ---
             if strategy == "island" and now - last_migration >= migration_interval:
                 print("  Running island migration...")
-                for i in range(num_gpus):
-                    j = (i + 1) % num_gpus
-                    ok = migrate_top_molecules(pop_dir, i, j, migration_size)
+                for i, source_gpu in enumerate(gpu_ids):
+                    dest_gpu = gpu_ids[(i + 1) % len(gpu_ids)]
+                    ok = migrate_top_molecules(pop_dir, source_gpu, dest_gpu, migration_size)
                     if ok:
                         print(f"    Migrated {migration_size} molecules: "
-                              f"worker {i} -> worker {j}")
+                              f"worker {source_gpu} -> worker {dest_gpu}")
                 last_migration = now
 
             # --- Progress report ---
             if now - last_report >= 300:
-                report_progress(db_path, num_gpus, monitor)
+                report_progress(db_path, num_gpus, run_id, monitor)
                 last_report = now
 
             # Check if all workers finished
@@ -598,7 +633,7 @@ def run_orchestrator(num_gpus: int, strategy: str, db_path: str,
         pass
 
     # Final report
-    report_progress(db_path, num_gpus, monitor)
+    report_progress(db_path, num_gpus, run_id, monitor)
 
     for p in processes:
         p.join(timeout=30)

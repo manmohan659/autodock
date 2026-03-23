@@ -282,7 +282,7 @@ def predict_herg_toxicity(smiles: str) -> float:
 # Covalent bond energy is accounted for separately via warhead_score.
 # ---------------------------------------------------------------------------
 
-def _smiles_to_pdbqt(smiles: str, output_path: str) -> bool:
+def _smiles_to_pdbqt(smiles: str, output_path: str, random_seed: int = 0) -> bool:
     """
     Convert SMILES to PDBQT format for docking.
     Pipeline: SMILES -> RDKit Mol -> 3D conformer (ETKDG) -> PDBQT (meeko).
@@ -297,9 +297,14 @@ def _smiles_to_pdbqt(smiles: str, output_path: str) -> bool:
 
     try:
         mol = Chem.AddHs(mol)
-        result = AllChem.EmbedMolecule(mol, AllChem.ETKDGv3())
+        embed_params = AllChem.ETKDGv3()
+        embed_params.randomSeed = int(random_seed)
+        result = AllChem.EmbedMolecule(mol, embed_params)
         if result == -1:
-            result = AllChem.EmbedMolecule(mol, AllChem.ETKDGv3(), useRandomCoords=True)
+            fallback_params = AllChem.ETKDGv3()
+            fallback_params.randomSeed = int(random_seed)
+            fallback_params.useRandomCoords = True
+            result = AllChem.EmbedMolecule(mol, fallback_params)
             if result == -1:
                 return False
         AllChem.MMFFOptimizeMolecule(mol, maxIters=200)
@@ -319,7 +324,8 @@ def _smiles_to_pdbqt(smiles: str, output_path: str) -> bool:
 
 def dock_single(smiles: str, receptor_pdbqt: str,
                 center: tuple, box_size: tuple,
-                exhaustiveness: int = 32, gpu_id: int = 0) -> Optional[float]:
+                exhaustiveness: int = 32, gpu_id: int = 0,
+                random_seed: int = 0) -> Optional[float]:
     """
     Dock a single molecule against the receptor (non-covalent).
     Returns best docking score (kcal/mol, more negative = better).
@@ -329,7 +335,7 @@ def dock_single(smiles: str, receptor_pdbqt: str,
         ligand_pdbqt = os.path.join(tmpdir, "ligand.pdbqt")
         output_pdbqt = os.path.join(tmpdir, "output.pdbqt")
 
-        if not _smiles_to_pdbqt(smiles, ligand_pdbqt):
+        if not _smiles_to_pdbqt(smiles, ligand_pdbqt, random_seed=random_seed):
             return None
 
         try:
@@ -351,7 +357,10 @@ def dock_single(smiles: str, receptor_pdbqt: str,
                 subprocess.run(cmd, capture_output=True, text=True, timeout=120)
             else:
                 from vina import Vina
-                v = Vina(sf_name="vina")
+                try:
+                    v = Vina(sf_name="vina", seed=int(random_seed))
+                except TypeError:
+                    v = Vina(sf_name="vina")
                 v.set_receptor(receptor_pdbqt)
                 v.set_ligand_from_file(ligand_pdbqt)
                 v.compute_vina_maps(center=list(center), box_size=list(box_size))
@@ -383,7 +392,8 @@ def _parse_pdbqt_score(pdbqt_path: str) -> Optional[float]:
 
 def batch_dock(smiles_list: list, receptor_pdbqt: str,
                center: tuple, box_size: tuple,
-               exhaustiveness: int = 32, gpu_id: int = 0) -> list:
+               exhaustiveness: int = 32, gpu_id: int = 0,
+               random_seed: int = 0) -> list:
     """
     Dock a batch of molecules. Returns list of scores (None for failures).
     For UniDock: writes all ligands, runs batch docking.
@@ -401,7 +411,7 @@ def batch_dock(smiles_list: list, receptor_pdbqt: str,
             valid_indices = []
             for i, smi in enumerate(smiles_list):
                 ligand_path = os.path.join(ligand_dir, f"mol_{i:06d}.pdbqt")
-                if _smiles_to_pdbqt(smi, ligand_path):
+                if _smiles_to_pdbqt(smi, ligand_path, random_seed=random_seed + i):
                     valid_indices.append(i)
 
             if valid_indices:
@@ -439,9 +449,10 @@ def batch_dock(smiles_list: list, receptor_pdbqt: str,
 
             scores = [score_map.get(i, None) for i in range(len(smiles_list))]
     else:
-        for smi in smiles_list:
+        for i, smi in enumerate(smiles_list):
             scores.append(dock_single(smi, receptor_pdbqt, center, box_size,
-                                      exhaustiveness, gpu_id))
+                                      exhaustiveness, gpu_id,
+                                      random_seed=random_seed + i))
 
     return scores
 
@@ -518,7 +529,8 @@ def compute_composite_score(docking_score: Optional[float],
 def score_molecule(smiles: str, receptor_pdbqt: str,
                    center: tuple, box_size: tuple,
                    exhaustiveness: int = 32,
-                   gpu_id: int = 0) -> Optional[dict]:
+                   gpu_id: int = 0,
+                   random_seed: int = 0) -> Optional[dict]:
     """
     Full scoring pipeline for a single molecule.
     Returns dict with all scores, or None if SMILES is invalid.
@@ -539,7 +551,8 @@ def score_molecule(smiles: str, receptor_pdbqt: str,
 
     # Docking (non-covalent component)
     docking_score = dock_single(smiles, receptor_pdbqt, center, box_size,
-                                exhaustiveness, gpu_id)
+                                exhaustiveness, gpu_id,
+                                random_seed=random_seed)
 
     # Toxicity
     herg_tox = predict_herg_toxicity(smiles)
@@ -567,7 +580,8 @@ def score_molecule(smiles: str, receptor_pdbqt: str,
 
 def score_batch(smiles_list: list, receptor_pdbqt: str,
                 center: tuple, box_size: tuple,
-                exhaustiveness: int = 32, gpu_id: int = 0) -> list:
+                exhaustiveness: int = 32, gpu_id: int = 0,
+                random_seed: int = 0) -> list:
     """
     Score a batch of molecules efficiently.
     Pre-filters before docking to save GPU time.
@@ -595,7 +609,8 @@ def score_batch(smiles_list: list, receptor_pdbqt: str,
     if dock_candidates:
         dock_smiles = [c[1] for c in dock_candidates]
         docking_scores = batch_dock(dock_smiles, receptor_pdbqt, center, box_size,
-                                    exhaustiveness, gpu_id)
+                                    exhaustiveness, gpu_id,
+                                    random_seed=random_seed)
 
         # Step 3: Compute composite scores
         for k, (idx, smi, props) in enumerate(dock_candidates):
