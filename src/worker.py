@@ -438,8 +438,8 @@ def worker_loop(gpu_id: int, db_path: str, config: dict,
     from prepare import RECEPTOR_DIR
 
     # Load fragment library
-    frag_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             "data", "fragments", "fragments.pkl")
+    PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    frag_path = os.path.join(PROJECT_ROOT, "data", "fragments", "fragments.pkl")
     with open(frag_path, "rb") as f:
         fragment_library = pickle.load(f)
     print(f"[Worker {gpu_id}] Loaded {len(fragment_library)} fragments")
@@ -449,8 +449,7 @@ def worker_loop(gpu_id: int, db_path: str, config: dict,
     config["_receptor_pdbqt"] = os.path.join(RECEPTOR_DIR, f"{pdb_id}.pdbqt")
 
     # Load or initialize population
-    pop_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "results", "populations")
+    pop_dir = os.path.join(PROJECT_ROOT, "results", "populations")
     os.makedirs(pop_dir, exist_ok=True)
     pop_file = os.path.join(pop_dir, f"worker_{gpu_id}_pop.pkl")
 
@@ -539,9 +538,12 @@ def worker_loop(gpu_id: int, db_path: str, config: dict,
 def main():
     parser = argparse.ArgumentParser(description="Single-GPU drug discovery worker")
     parser.add_argument("--gpu-id", type=int, default=0, help="GPU device ID")
-    parser.add_argument("--db", type=str, default="results/results.db",
+    _project_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    parser.add_argument("--db", type=str,
+                        default=os.path.join(_project_root, "results", "results.db"),
                         help="Path to SQLite database")
-    parser.add_argument("--config", type=str, default="configs/kras_g12c.yaml",
+    parser.add_argument("--config", type=str,
+                        default=os.path.join(_project_root, "configs", "kras_g12c.yaml"),
                         help="Target configuration YAML")
     parser.add_argument("--cycles", type=int, default=-1,
                         help="Max cycles to run (-1 = infinite)")

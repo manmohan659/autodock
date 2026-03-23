@@ -9,9 +9,12 @@ Usage:
     python log_result.py c3d4e5f 0.0000 crash "CMA-ES experiment OOM"
 """
 
+import os
 import sys
 import sqlite3
 from datetime import datetime, timezone
+
+PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 
 def main():
@@ -27,7 +30,7 @@ def main():
 
     assert status in ("keep", "discard", "crash"), f"Invalid status: {status}"
 
-    db_path = "results/results.db"
+    db_path = os.path.join(PROJECT_ROOT, "results", "results.db")
 
     # Get current best before this experiment
     conn = sqlite3.connect(db_path)

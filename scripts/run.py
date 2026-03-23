@@ -12,6 +12,10 @@ import os
 import sys
 import argparse
 
+# Add src/ to path so internal imports (score, search, worker, etc.) work
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+
 import yaml
 
 
@@ -69,14 +73,13 @@ Examples:
     print()
 
     # Verify preparation
-    config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), args.target)
+    config_path = os.path.join(PROJECT_ROOT, args.target)
     if not os.path.exists(config_path):
         print(f"ERROR: Config not found: {config_path}")
         print("Run: python prepare.py first")
         sys.exit(1)
 
-    frag_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             "data", "fragments", "fragments.pkl")
+    frag_path = os.path.join(PROJECT_ROOT, "data", "fragments", "fragments.pkl")
     if not os.path.exists(frag_path):
         print("ERROR: Fragment library not found.")
         print("Run: python prepare.py first")
@@ -86,8 +89,7 @@ Examples:
         config = yaml.safe_load(f)
 
     pdb_id = config["target"]["pdb_id"].lower()
-    receptor_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                 "data", "receptor", f"{pdb_id}.pdbqt")
+    receptor_path = os.path.join(PROJECT_ROOT, "data", "receptor", f"{pdb_id}.pdbqt")
     if not os.path.exists(receptor_path):
         print(f"ERROR: Receptor not prepared: {receptor_path}")
         print("Run: python prepare.py first")

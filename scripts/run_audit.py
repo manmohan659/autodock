@@ -1,10 +1,12 @@
 """Academic-grade audit of autodock results. Verifies every claim."""
+import os
 import sys
-sys.path.insert(0, "/root/autodock")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 import sqlite3
 from datetime import datetime
 
-conn = sqlite3.connect("results/results.db")
+conn = sqlite3.connect(os.path.join(PROJECT_ROOT, "results", "results.db"))
 
 print("AUTODOCK AUDIT REPORT")
 print("Generated: %s UTC" % datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"))

@@ -8,8 +8,12 @@ Usage:
 """
 
 import os
+import sys
 import argparse
 import sqlite3
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 import pandas as pd
 import numpy as np
@@ -201,8 +205,10 @@ def print_top_molecules(molecules_df: pd.DataFrame, n: int = 20):
 
 def main():
     parser = argparse.ArgumentParser(description="AutoDock results analysis")
-    parser.add_argument("--db", default="results/results.db", help="Database path")
-    parser.add_argument("--output", default="results/plots", help="Output directory for plots")
+    parser.add_argument("--db", default=os.path.join(PROJECT_ROOT, "results", "results.db"),
+                        help="Database path")
+    parser.add_argument("--output", default=os.path.join(PROJECT_ROOT, "results", "plots"),
+                        help="Output directory for plots")
     args = parser.parse_args()
 
     if not os.path.exists(args.db):

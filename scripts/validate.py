@@ -7,15 +7,21 @@ Usage:
 """
 
 import os
+import sys
 import json
 import sqlite3
 import argparse
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 import pandas as pd
 import numpy as np
 
 
-def load_known_drugs(config_path: str = "configs/kras_g12c.yaml") -> dict:
+def load_known_drugs(config_path: str = None) -> dict:
+    if config_path is None:
+        config_path = os.path.join(PROJECT_ROOT, "configs", "kras_g12c.yaml")
     """Load known drug SMILES from config."""
     import yaml
     with open(config_path) as f:
@@ -56,8 +62,8 @@ def get_murcko_scaffold(smiles: str) -> str:
 
 def main():
     parser = argparse.ArgumentParser(description="Validate autodock results")
-    parser.add_argument("--db", default="results/results.db")
-    parser.add_argument("--config", default="configs/kras_g12c.yaml")
+    parser.add_argument("--db", default=os.path.join(PROJECT_ROOT, "results", "results.db"))
+    parser.add_argument("--config", default=os.path.join(PROJECT_ROOT, "configs", "kras_g12c.yaml"))
     parser.add_argument("--top-n", type=int, default=20, help="Top N hits to analyze")
     parser.add_argument("--novelty-threshold", type=float, default=0.7,
                         help="Tanimoto threshold for novelty (< this = novel)")
@@ -98,7 +104,7 @@ def main():
         print(f"  {name:<15} {smi_short}")
 
     # Load reference scores if available
-    ref_path = os.path.join("data", "receptor", "reference_scores.json")
+    ref_path = os.path.join(PROJECT_ROOT, "data", "receptor", "reference_scores.json")
     if os.path.exists(ref_path):
         with open(ref_path) as f:
             ref_scores = json.load(f)
@@ -160,7 +166,7 @@ def main():
             print(f"    {count:3d}x  {scaffold_short}")
 
     # Export top hits as SDF
-    sdf_path = os.path.join("results", "molecules", "top_hits.sdf")
+    sdf_path = os.path.join(PROJECT_ROOT, "results", "molecules", "top_hits.sdf")
     os.makedirs(os.path.dirname(sdf_path), exist_ok=True)
     try:
         from rdkit import Chem
