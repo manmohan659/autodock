@@ -57,6 +57,7 @@ MAX_HERG_TOXICITY = 0.5       # Industry standard cutoff (DeepHIT, ChEMBL)
 # Source: Molecular screening targeting KRAS G12C, J Enzyme Inhib Med Chem 2025
 DOCK_SCORE_BEST = -9.0    # maps to 1.0 (excellent non-covalent contacts)
 DOCK_SCORE_WORST = -4.0   # maps to 0.0 (minimal binding)
+DOCK_SCORE_FLOOR = -15.0  # physical sanity: no real small-molecule Vina score below this
 
 # Known covalent warheads for KRAS G12C (react with Cys12 via Michael addition)
 # Source: Ostrem et al., Nature 2013; Canon et al., Nature 2019
@@ -367,7 +368,10 @@ def dock_single(smiles: str, receptor_pdbqt: str,
                 v.dock(exhaustiveness=exhaustiveness, n_poses=1)
                 energies = v.energies()
                 if energies is not None and len(energies) > 0:
-                    return float(energies[0][0])
+                    score = float(energies[0][0])
+                    if score < DOCK_SCORE_FLOOR:
+                        return None
+                    return score
                 return None
 
             if os.path.exists(output_pdbqt):
@@ -384,7 +388,10 @@ def _parse_pdbqt_score(pdbqt_path: str) -> Optional[float]:
             for line in f:
                 if line.startswith("REMARK VINA RESULT:"):
                     parts = line.split()
-                    return float(parts[3])
+                    score = float(parts[3])
+                    if score < DOCK_SCORE_FLOOR:
+                        return None  # UniDock corrupted output
+                    return score
     except Exception:
         pass
     return None
