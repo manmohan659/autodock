@@ -14,141 +14,28 @@ import os
 import sys
 import time
 import pickle
-import sqlite3
 import argparse
 from datetime import datetime, timezone
 from pathlib import Path
 
 import selfies as sf
 
-# ---------------------------------------------------------------------------
-# Database
-# ---------------------------------------------------------------------------
-
-DB_SCHEMA = """
-CREATE TABLE IF NOT EXISTS molecules (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    smiles TEXT NOT NULL,
-    selfies TEXT,
-    composite_score REAL,
-    docking_score REAL,
-    qed REAL,
-    sa_score REAL,
-    lipinski_violations INTEGER,
-    logp REAL,
-    mw REAL,
-    herg_toxicity REAL,
-    tpsa REAL,
-    hba INTEGER,
-    hbd INTEGER,
-    rotatable_bonds INTEGER,
-    rings INTEGER,
-    num_heavy_atoms INTEGER,
-    worker_id INTEGER,
-    cycle_id INTEGER,
-    timestamp TEXT,
-    UNIQUE(smiles)
-);
-
-CREATE TABLE IF NOT EXISTS cycles (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    worker_id INTEGER,
-    cycle_id INTEGER,
-    generations_completed INTEGER,
-    molecules_scored INTEGER,
-    molecules_docked INTEGER,
-    best_composite_score REAL,
-    best_smiles TEXT,
-    population_diversity REAL,
-    wall_time_seconds REAL,
-    timestamp TEXT
-);
-
-CREATE TABLE IF NOT EXISTS strategy_log (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    commit_hash TEXT,
-    description TEXT,
-    best_score_before REAL,
-    best_score_after REAL,
-    status TEXT,
-    timestamp TEXT
-);
-
-CREATE INDEX IF NOT EXISTS idx_composite ON molecules(composite_score DESC);
-CREATE INDEX IF NOT EXISTS idx_smiles ON molecules(smiles);
-CREATE INDEX IF NOT EXISTS idx_worker_cycle ON cycles(worker_id, cycle_id);
-"""
-
+from ledger import (
+    get_global_best as ledger_get_global_best,
+    init_database as ledger_init_database,
+    insert_cycle as ledger_insert_cycle,
+    insert_molecule_events,
+)
+from provenance import build_run_record, default_snapshot_dir, make_run_id, seed_everything
 
 def init_database(db_path: str):
-    """Initialize SQLite database with schema."""
-    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    conn.executescript(DB_SCHEMA)
-    conn.commit()
-    conn.close()
-
-
-def insert_molecules(db_path: str, molecules: list, worker_id: int, cycle_id: int):
-    """Insert scored molecules into database (skip duplicates)."""
-    conn = sqlite3.connect(db_path)
-    timestamp = datetime.now(timezone.utc).isoformat()
-    for mol in molecules:
-        if mol is None:
-            continue
-        try:
-            conn.execute("""
-                INSERT OR IGNORE INTO molecules
-                (smiles, selfies, composite_score, docking_score, qed, sa_score,
-                 lipinski_violations, logp, mw, herg_toxicity, tpsa, hba, hbd,
-                 rotatable_bonds, rings, num_heavy_atoms, worker_id, cycle_id, timestamp)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                mol.get("smiles"), mol.get("selfies_str"),
-                mol.get("composite_score"), mol.get("docking_score"),
-                mol.get("qed"), mol.get("sa_score"),
-                mol.get("lipinski_violations"), mol.get("logp"),
-                mol.get("mw"), mol.get("herg_toxicity"),
-                mol.get("tpsa"), mol.get("hba"), mol.get("hbd"),
-                mol.get("rotatable_bonds"), mol.get("rings"),
-                mol.get("num_heavy_atoms"),
-                worker_id, cycle_id, timestamp,
-            ))
-        except Exception:
-            pass
-    conn.commit()
-    conn.close()
-
-
-def insert_cycle(db_path: str, worker_id: int, cycle_id: int,
-                 generations: int, molecules_scored: int, molecules_docked: int,
-                 best_score: float, best_smiles: str,
-                 diversity: float, wall_time: float):
-    """Log cycle summary to database."""
-    conn = sqlite3.connect(db_path)
-    conn.execute("""
-        INSERT INTO cycles
-        (worker_id, cycle_id, generations_completed, molecules_scored,
-         molecules_docked, best_composite_score, best_smiles,
-         population_diversity, wall_time_seconds, timestamp)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (worker_id, cycle_id, generations, molecules_scored, molecules_docked,
-          best_score, best_smiles, diversity, wall_time,
-          datetime.now(timezone.utc).isoformat()))
-    conn.commit()
-    conn.close()
+    """Initialize the run ledger schema."""
+    ledger_init_database(db_path)
 
 
 def get_global_best(db_path: str) -> tuple:
     """Get the best molecule across all workers."""
-    conn = sqlite3.connect(db_path)
-    row = conn.execute(
-        "SELECT smiles, composite_score FROM molecules ORDER BY composite_score DESC LIMIT 1"
-    ).fetchone()
-    conn.close()
-    if row:
-        return row[0], row[1]
-    return None, float("-inf")
+    return ledger_get_global_best(db_path)
 
 
 # ---------------------------------------------------------------------------
@@ -161,7 +48,7 @@ def _prepare_one_ligand(args):
     Runs in a worker process to parallelize CPU-bound 3D generation.
     Returns (index, smiles, pdbqt_string_or_None).
     """
-    idx, smiles, output_dir = args
+    idx, smiles, output_dir, random_seed = args
     try:
         from rdkit import Chem
         from rdkit.Chem import AllChem
@@ -172,9 +59,14 @@ def _prepare_one_ligand(args):
             return (idx, smiles, None)
 
         mol = Chem.AddHs(mol)
-        result = AllChem.EmbedMolecule(mol, AllChem.ETKDGv3())
+        embed_params = AllChem.ETKDGv3()
+        embed_params.randomSeed = int(random_seed)
+        result = AllChem.EmbedMolecule(mol, embed_params)
         if result == -1:
-            result = AllChem.EmbedMolecule(mol, AllChem.ETKDGv3(), useRandomCoords=True)
+            fallback_params = AllChem.ETKDGv3()
+            fallback_params.randomSeed = int(random_seed)
+            fallback_params.useRandomCoords = True
+            result = AllChem.EmbedMolecule(mol, fallback_params)
             if result == -1:
                 return (idx, smiles, None)
         AllChem.MMFFOptimizeMolecule(mol, maxIters=200)
@@ -193,13 +85,68 @@ def _prepare_one_ligand(args):
         return (idx, smiles, None)
 
 
+def _event_seed(worker_seed: int, cycle_id: int, generation_id: int, index: int) -> int:
+    return int(worker_seed) + cycle_id * 1_000_000 + generation_id * 10_000 + index
+
+
+def _make_event(
+    *,
+    run_id: str,
+    worker_id: int,
+    cycle_id: int,
+    generation_id: int,
+    event_status: str,
+    smiles: str | None,
+    selfies_str: str | None,
+    props: dict | None = None,
+    composite_score: float | None = None,
+    docking_score: float | None = None,
+    herg_toxicity: float | None = None,
+    warhead_score: float | None = None,
+) -> dict:
+    props = props or {}
+    return {
+        "run_id": run_id,
+        "worker_id": worker_id,
+        "cycle_id": cycle_id,
+        "generation_id": generation_id,
+        "event_status": event_status,
+        "smiles": smiles,
+        "selfies": selfies_str,
+        "composite_score": composite_score,
+        "docking_score": docking_score,
+        "qed": props.get("qed"),
+        "sa_score": props.get("sa_score"),
+        "lipinski_violations": props.get("lipinski_violations"),
+        "logp": props.get("logp"),
+        "mw": props.get("mw"),
+        "herg_toxicity": herg_toxicity,
+        "warhead_score": warhead_score,
+        "warhead_type": props.get("warhead_type"),
+        "has_warhead": props.get("has_warhead"),
+        "tpsa": props.get("tpsa"),
+        "hba": props.get("hba"),
+        "hbd": props.get("hbd"),
+        "rotatable_bonds": props.get("rotatable_bonds"),
+        "rings": props.get("rings"),
+        "num_heavy_atoms": props.get("num_heavy_atoms"),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Worker cycle (pipelined: CPU prepares batch N+1 while GPU docks batch N)
 # ---------------------------------------------------------------------------
 
-def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
-                  config: dict, fragment_library: list,
-                  population: list = None) -> tuple:
+def run_one_cycle(
+    gpu_id: int,
+    db_path: str,
+    cycle_id: int,
+    config: dict,
+    fragment_library: list,
+    population: list = None,
+    run_context: dict | None = None,
+) -> tuple:
     """
     Run one 5-minute search cycle on a single GPU.
 
@@ -218,13 +165,24 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
     import shutil
     import subprocess
 
-    from score import (compute_properties, compute_composite_score,
-                       predict_herg_toxicity, compute_warhead_score,
-                       batch_dock, _parse_pdbqt_score,
-                       MAX_LIPINSKI_VIOLATIONS, MAX_MW, MIN_MW)
+    from score import (
+        MAX_LIPINSKI_VIOLATIONS,
+        MAX_MW,
+        MIN_MW,
+        _parse_pdbqt_score,
+        compute_composite_score,
+        compute_properties,
+        compute_warhead_score,
+        predict_herg_toxicity,
+    )
     from search import (initialize_population, evolve_one_generation,
                         selfies_to_smiles, population_diversity,
-                        NUM_GENERATIONS_PER_CYCLE, POPULATION_SIZE)
+                        POPULATION_SIZE)
+
+    run_context = run_context or {}
+    run_id = run_context.get("run_id", "legacy-run")
+    worker_seeds = run_context.get("worker_seeds") or {}
+    worker_seed = int(worker_seeds.get(gpu_id, run_context.get("seed", 0)))
 
     bs = config["binding_site"]
     center = (bs["center_x"], bs["center_y"], bs["center_z"])
@@ -248,7 +206,7 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
     total_docked = 0
     best_score = float("-inf")
     best_smiles = ""
-    cycle_molecules = []
+    event_rows = []
 
     while time.time() - t_start < time_budget:
         # --- STAGE 1: Convert + Filter (fast, single-threaded) ---
@@ -256,28 +214,82 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
         valid_indices = []
         for i, sel in enumerate(population):
             smi = selfies_to_smiles(sel)
-            if smi is not None:
-                smiles_list.append(smi)
-                valid_indices.append(i)
+            if smi is None:
+                all_scores[i] = float("-inf")
+                event_rows.append(
+                    _make_event(
+                        run_id=run_id,
+                        worker_id=gpu_id,
+                        cycle_id=cycle_id,
+                        generation_id=generation,
+                        event_status="invalid_selfies",
+                        smiles=None,
+                        selfies_str=sel,
+                    )
+                )
+                continue
+            smiles_list.append(smi)
+            valid_indices.append(i)
 
         if not smiles_list:
             print(f"  [Worker {gpu_id}] WARNING: no valid molecules in population!")
             break
 
         # Fast CPU property filter (microseconds per molecule)
-        dock_candidates = []  # (smiles, props, pop_idx)
+        dock_candidates = []  # (smiles, props, pop_idx, event_seed)
         for j, smi in enumerate(smiles_list):
+            pop_idx = valid_indices[j]
+            selfies_str = population[pop_idx]
             props = compute_properties(smi)
             if props is None:
+                all_scores[pop_idx] = float("-inf")
+                event_rows.append(
+                    _make_event(
+                        run_id=run_id,
+                        worker_id=gpu_id,
+                        cycle_id=cycle_id,
+                        generation_id=generation,
+                        event_status="invalid_smiles",
+                        smiles=smi,
+                        selfies_str=selfies_str,
+                    )
+                )
                 continue
             if props["lipinski_violations"] > MAX_LIPINSKI_VIOLATIONS:
-                all_scores[valid_indices[j]] = float("-inf")
+                all_scores[pop_idx] = float("-inf")
+                total_scored += 1
+                event_rows.append(
+                    _make_event(
+                        run_id=run_id,
+                        worker_id=gpu_id,
+                        cycle_id=cycle_id,
+                        generation_id=generation,
+                        event_status="filtered_pre_dock",
+                        smiles=smi,
+                        selfies_str=selfies_str,
+                        props=props,
+                        composite_score=float("-inf"),
+                    )
+                )
                 continue
             if props["mw"] > MAX_MW or props["mw"] < MIN_MW:
-                all_scores[valid_indices[j]] = float("-inf")
+                all_scores[pop_idx] = float("-inf")
+                total_scored += 1
+                event_rows.append(
+                    _make_event(
+                        run_id=run_id,
+                        worker_id=gpu_id,
+                        cycle_id=cycle_id,
+                        generation_id=generation,
+                        event_status="filtered_pre_dock",
+                        smiles=smi,
+                        selfies_str=selfies_str,
+                        props=props,
+                        composite_score=float("-inf"),
+                    )
+                )
                 continue
-            dock_candidates.append((smi, props, valid_indices[j]))
-            total_scored += 1
+            dock_candidates.append((smi, props, pop_idx, _event_seed(worker_seed, cycle_id, generation, pop_idx)))
 
         # --- STAGE 2: Parallel ligand preparation (CPU-bound, use all cores) ---
         if dock_candidates:
@@ -289,8 +301,8 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
 
                 # Prepare args for parallel execution
                 prep_args = [
-                    (k, smi, ligand_dir)
-                    for k, (smi, props, pop_idx) in enumerate(dock_candidates)
+                    (k, smi, ligand_dir, event_seed)
+                    for k, (smi, props, pop_idx, event_seed) in enumerate(dock_candidates)
                 ]
 
                 # Parallelize 3D conformer generation across CPU cores
@@ -302,9 +314,11 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
 
                 # Collect successfully prepared ligands
                 ready_for_dock = []  # (dock_idx, pdbqt_path)
+                prepared_ok = set()
                 for (k, smi, pdbqt_path) in prepared:
                     if pdbqt_path is not None:
                         ready_for_dock.append((k, pdbqt_path))
+                        prepared_ok.add(k)
 
                 # --- STAGE 3: GPU docking (send full batch at once) ---
                 # UniDock processes ALL ligands in one GPU kernel launch
@@ -349,12 +363,14 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
                         smi = dock_candidates[k][0]
                         docking_scores[k] = dock_single(
                             smi, receptor_pdbqt, center, box_size,
-                            exhaustiveness, gpu_id)
+                            exhaustiveness, gpu_id,
+                            random_seed=dock_candidates[k][3],
+                        )
 
                 total_docked += len(ready_for_dock)
 
                 # --- STAGE 4: Score and collect results ---
-                for k, (smi, props, pop_idx) in enumerate(dock_candidates):
+                for k, (smi, props, pop_idx, event_seed) in enumerate(dock_candidates):
                     dock_score = docking_scores.get(k, None)
                     herg_tox = predict_herg_toxicity(smi)
                     warhead_sc = compute_warhead_score(
@@ -365,21 +381,37 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
                         props.get("has_warhead", False), props.get("warhead_type"), smi
                     )
                     all_scores[pop_idx] = composite
+                    total_scored += 1
 
                     if composite > best_score:
                         best_score = composite
                         best_smiles = smi
 
-                    if composite > 0:
-                        cycle_molecules.append({
-                            **props,
-                            "smiles": smi,
-                            "selfies_str": population[pop_idx],
-                            "docking_score": dock_score,
-                            "herg_toxicity": herg_tox,
-                            "warhead_score": warhead_sc,
-                            "composite_score": composite,
-                        })
+                    if k not in prepared_ok:
+                        event_status = "prep_failed"
+                    elif dock_score is None:
+                        event_status = "dock_failed"
+                    elif composite > 0:
+                        event_status = "scored_positive"
+                    else:
+                        event_status = "scored_nonpositive"
+
+                    event_rows.append(
+                        _make_event(
+                            run_id=run_id,
+                            worker_id=gpu_id,
+                            cycle_id=cycle_id,
+                            generation_id=generation,
+                            event_status=event_status,
+                            smiles=smi,
+                            selfies_str=population[pop_idx],
+                            props=props,
+                            composite_score=composite,
+                            docking_score=dock_score,
+                            herg_toxicity=herg_tox,
+                            warhead_score=warhead_sc,
+                        )
+                    )
 
         # --- STAGE 5: Evolve population for next generation ---
         population = evolve_one_generation(population, all_scores, fragment_library)
@@ -398,14 +430,21 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
     wall_time = time.time() - t_start
     diversity = population_diversity(population)
 
-    # Insert top molecules to database (keep top 100 per cycle)
-    cycle_molecules.sort(key=lambda m: m.get("composite_score", float("-inf")), reverse=True)
-    top_molecules = cycle_molecules[:100]
-    if top_molecules:
-        insert_molecules(db_path, top_molecules, gpu_id, cycle_id)
-
-    insert_cycle(db_path, gpu_id, cycle_id, generation, total_scored,
-                 total_docked, best_score, best_smiles, diversity, wall_time)
+    insert_molecule_events(db_path, event_rows)
+    ledger_insert_cycle(
+        db_path,
+        run_id=run_id,
+        worker_id=gpu_id,
+        cycle_id=cycle_id,
+        seed=worker_seed,
+        generations=generation,
+        molecules_scored=total_scored,
+        molecules_docked=total_docked,
+        best_score=best_score,
+        best_smiles=best_smiles,
+        diversity=diversity,
+        wall_time=wall_time,
+    )
 
     stats = {
         "generations": generation,
@@ -425,7 +464,7 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
 # ---------------------------------------------------------------------------
 
 def worker_loop(gpu_id: int, db_path: str, config: dict,
-                max_cycles: int = -1):
+                max_cycles: int = -1, run_context: dict | None = None):
     """
     Run indefinitely, like autoresearch's NEVER STOP loop.
 
@@ -444,12 +483,21 @@ def worker_loop(gpu_id: int, db_path: str, config: dict,
         fragment_library = pickle.load(f)
     print(f"[Worker {gpu_id}] Loaded {len(fragment_library)} fragments")
 
+    run_context = dict(run_context or {})
+    run_context.setdefault("run_id", "legacy-run")
+    run_context.setdefault("seed", 0)
+    worker_seeds = dict(run_context.get("worker_seeds") or {})
+    worker_seeds.setdefault(gpu_id, int(run_context["seed"]) + gpu_id)
+    run_context["worker_seeds"] = worker_seeds
+    worker_seed = worker_seeds[gpu_id]
+    seed_everything(worker_seed)
+
     # Set receptor path in config
     pdb_id = config["target"]["pdb_id"].lower()
     config["_receptor_pdbqt"] = os.path.join(RECEPTOR_DIR, f"{pdb_id}.pdbqt")
 
     # Load or initialize population
-    pop_dir = os.path.join(PROJECT_ROOT, "results", "populations")
+    pop_dir = os.path.join(PROJECT_ROOT, "results", "populations", run_context["run_id"])
     os.makedirs(pop_dir, exist_ok=True)
     pop_file = os.path.join(pop_dir, f"worker_{gpu_id}_pop.pkl")
 
@@ -471,6 +519,8 @@ def worker_loop(gpu_id: int, db_path: str, config: dict,
 
     print(f"[Worker {gpu_id}] Starting search loop (max_cycles={max_cycles})")
     print(f"[Worker {gpu_id}] Target: {config['target']['name']}")
+    print(f"[Worker {gpu_id}] Run ID: {run_context['run_id']}")
+    print(f"[Worker {gpu_id}] Worker seed: {worker_seed}")
     print()
 
     while max_cycles == -1 or cycle < max_cycles:
@@ -478,7 +528,7 @@ def worker_loop(gpu_id: int, db_path: str, config: dict,
 
         try:
             population, best_score, best_smiles, stats = run_one_cycle(
-                gpu_id, db_path, cycle, config, fragment_library, population
+                gpu_id, db_path, cycle, config, fragment_library, population, run_context
             )
         except KeyboardInterrupt:
             print(f"\n[Worker {gpu_id}] Interrupted. Saving population...")
@@ -522,13 +572,14 @@ def worker_loop(gpu_id: int, db_path: str, config: dict,
         print(f"[Worker {gpu_id}] Population saved to {pop_file}")
 
     # Print final summary (autoresearch-style)
-    db_best_smiles, db_best_score = get_global_best(db_path)
+    db_best_smiles, db_best_score = ledger_get_global_best(db_path, run_context["run_id"])
     print()
     print("---")
     print(f"best_composite_score: {db_best_score:.6f}")
     print(f"best_smiles:          {db_best_smiles}")
     print(f"total_cycles:         {cycle}")
     print(f"worker_id:            {gpu_id}")
+    print(f"run_id:               {run_context['run_id']}")
 
 
 # ---------------------------------------------------------------------------
@@ -547,6 +598,10 @@ def main():
                         help="Target configuration YAML")
     parser.add_argument("--cycles", type=int, default=-1,
                         help="Max cycles to run (-1 = infinite)")
+    parser.add_argument("--run-id", type=str, default=None, help="Run identifier for provenance tracking")
+    parser.add_argument("--seed", type=int, default=0, help="Base random seed for reproducible execution")
+    parser.add_argument("--snapshot-dir", type=str, default=None,
+                        help="Optional external snapshot directory for this run")
     args = parser.parse_args()
 
     import yaml
@@ -556,7 +611,46 @@ def main():
     # Set CUDA device
     os.environ["CUDA_VISIBLE_DEVICES"] = str(args.gpu_id)
 
-    worker_loop(args.gpu_id, args.db, config, args.cycles)
+    frag_path = os.path.join(_project_root, "data", "fragments", "fragments.pkl")
+    pdb_id = config["target"]["pdb_id"].lower()
+    receptor_path = os.path.join(_project_root, "data", "receptor", f"{pdb_id}.pdbqt")
+    benchmark_path = os.path.join(_project_root, "data", "receptor", "reference_scores.json")
+    run_id = args.run_id or make_run_id(config["target"]["name"], args.seed)
+    snapshot_dir = args.snapshot_dir or default_snapshot_dir(run_id)
+    worker_seeds = {args.gpu_id: int(args.seed)}
+    run_record = build_run_record(
+        run_id=run_id,
+        seed=args.seed,
+        config_path=args.config,
+        fragment_path=frag_path,
+        receptor_path=receptor_path,
+        benchmark_path=benchmark_path if os.path.exists(benchmark_path) else None,
+        snapshot_dir=snapshot_dir,
+        worker_seeds=worker_seeds,
+        status="running",
+    )
+    from ledger import register_run, update_run_status
+
+    init_database(args.db)
+    register_run(args.db, run_record)
+
+    try:
+        worker_loop(
+            args.gpu_id,
+            args.db,
+            config,
+            args.cycles,
+            {
+                "run_id": run_id,
+                "seed": args.seed,
+                "snapshot_dir": snapshot_dir,
+                "worker_seeds": worker_seeds,
+            },
+        )
+        update_run_status(args.db, run_id, "completed")
+    except KeyboardInterrupt:
+        update_run_status(args.db, run_id, "interrupted")
+        raise
 
 
 if __name__ == "__main__":

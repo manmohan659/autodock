@@ -18,6 +18,8 @@ PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 import pandas as pd
 import numpy as np
 
+from ledger import resolve_run_id
+
 
 def load_known_drugs(config_path: str = None) -> dict:
     if config_path is None:
@@ -64,6 +66,7 @@ def main():
     parser = argparse.ArgumentParser(description="Validate autodock results")
     parser.add_argument("--db", default=os.path.join(PROJECT_ROOT, "results", "results.db"))
     parser.add_argument("--config", default=os.path.join(PROJECT_ROOT, "configs", "kras_g12c.yaml"))
+    parser.add_argument("--run-id", default=None, help="Run identifier to validate")
     parser.add_argument("--top-n", type=int, default=20, help="Top N hits to analyze")
     parser.add_argument("--novelty-threshold", type=float, default=0.7,
                         help="Tanimoto threshold for novelty (< this = novel)")
@@ -80,18 +83,24 @@ def main():
 
     # Load top hits from database
     conn = sqlite3.connect(args.db)
+    resolved_run_id = resolve_run_id(args.db, args.run_id)
     top_hits = pd.read_sql_query(
-        f"SELECT * FROM molecules WHERE composite_score > 0 "
+        f"SELECT * FROM molecule_best_per_run WHERE run_id = ? AND composite_score > 0 "
         f"ORDER BY composite_score DESC LIMIT {args.top_n}",
-        conn
+        conn,
+        params=(resolved_run_id,),
     )
-    total_molecules = conn.execute("SELECT COUNT(*) FROM molecules").fetchone()[0]
+    total_molecules = conn.execute(
+        "SELECT COUNT(*) FROM molecule_events WHERE run_id = ?",
+        (resolved_run_id,),
+    ).fetchone()[0]
     conn.close()
 
     print("=" * 70)
     print("  AUTODOCK VALIDATION REPORT")
     print("=" * 70)
-    print(f"\n  Total molecules in DB: {total_molecules:,}")
+    print(f"\n  Total event rows in run: {total_molecules:,}")
+    print(f"  Run ID: {resolved_run_id}")
     print(f"  Top {args.top_n} hits analyzed")
     print()
 
@@ -109,7 +118,7 @@ def main():
         with open(ref_path) as f:
             ref_scores = json.load(f)
         print(f"\n  Reference composite scores:")
-        for name, data in ref_scores.items():
+        for name, data in ref_scores.get("scores", {}).items():
             if isinstance(data, dict) and "composite_score" in data:
                 print(f"    {name}: {data['composite_score']:.4f}")
 

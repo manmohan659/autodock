@@ -43,8 +43,8 @@ RUN mkdir -p data/receptor data/fragments data/admet_models \
     results/populations results/molecules results/plots
 
 # Prepare data (download PDB, build fragments -- no GPU needed)
-RUN python prepare.py --skip-reference || echo "Prepare failed, will retry at runtime"
+RUN python src/prepare.py --skip-reference || echo "Prepare failed, will retry at runtime"
 
 # Default: single GPU worker
 ENTRYPOINT ["python"]
-CMD ["run.py", "--gpus", "0"]
+CMD ["scripts/run.py", "--gpus", "0"]

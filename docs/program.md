@@ -18,7 +18,7 @@ To set up a new experiment, work with the user to:
    - `worker.py` -- fixed: worker loop and database. Do not modify.
    - `search.py` -- **the file you modify**. GA strategy, mutation operators, population size.
 4. **Verify data exists**: Check that `data/receptor/` contains a `.pdbqt` file and `data/fragments/fragments.pkl` exists. If not, tell the human to run `python prepare.py`.
-5. **Check results**: Look at the database for current best scores: `python -c "import sqlite3; c=sqlite3.connect('results/results.db'); print(c.execute('SELECT smiles, composite_score FROM molecules ORDER BY composite_score DESC LIMIT 5').fetchall())"`
+5. **Check results**: Look at the database for current best scores: `python -c "import sqlite3; c=sqlite3.connect('results/results.db'); print(c.execute('SELECT run_id, smiles, composite_score FROM molecule_best_per_run ORDER BY composite_score DESC LIMIT 5').fetchall())"`
 6. **Confirm and go**: Confirm setup looks good.
 
 Once you get confirmation, kick off the experimentation.

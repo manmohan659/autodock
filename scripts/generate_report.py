@@ -1,12 +1,13 @@
 """
-Auto-report generator: creates charts + JSON report from results.db
-Designed to be run periodically and committed to git as evidence.
+Generate publication-grade reports from the run ledger.
 """
-import sqlite3
+
+import argparse
 import json
 import os
 import sys
 from datetime import datetime
+from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -14,206 +15,197 @@ PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
+
+from ledger import load_run_record, update_run_manifest
+from provenance import refresh_snapshot_manifest, utc_now_iso
+from reporting import build_run_report_data
 
 
-def generate_all(db_path=None, output_dir=None):
-    if db_path is None:
-        db_path = os.path.join(PROJECT_ROOT, "results", "results.db")
-    if output_dir is None:
-        output_dir = os.path.join(PROJECT_ROOT, "results", "reports")
-    os.makedirs(output_dir, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-
-    # ---- DATA ----
-    cycles = conn.execute("""
-        SELECT cycle_id, best_composite_score, molecules_docked,
-               population_diversity, wall_time_seconds
-        FROM cycles ORDER BY id
-    """).fetchall()
-
-    top_hits = conn.execute("""
-        SELECT smiles, composite_score, docking_score, qed, sa_score, mw
-        FROM molecules WHERE composite_score > 0
-        ORDER BY composite_score DESC LIMIT 50
-    """).fetchall()
-
-    all_docking = conn.execute("""
-        SELECT docking_score FROM molecules
-        WHERE docking_score IS NOT NULL AND docking_score > -50
-    """).fetchall()
-
-    total_mols = conn.execute("SELECT COUNT(*) FROM molecules").fetchone()[0]
-    total_positive = conn.execute("SELECT COUNT(*) FROM molecules WHERE composite_score > 0").fetchone()[0]
-    conn.close()
-
-    if not cycles:
-        print("No cycles yet.")
+def _plot_progress(report: dict, output_path: str) -> None:
+    cycle_history = report["cycle_history"]
+    if not cycle_history:
         return
 
-    cycle_ids = [c[0] for c in cycles]
-    best_scores = [c[1] if c[1] and c[1] > -1e10 else None for c in cycles]
-    docked_counts = [c[2] for c in cycles]
-    diversities = [c[3] for c in cycles]
+    fig, axes = plt.subplots(2, 1, figsize=(12, 8))
+    fig.suptitle(
+        "AutoDock Run Report\n"
+        f"Run: {report['run']['run_id']} | Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}",
+        fontsize=13,
+        fontweight="bold",
+    )
 
-    # Running best
-    running_best = []
-    current_best = -float("inf")
-    for s in best_scores:
-        if s is not None and s > current_best:
-            current_best = s
-        running_best.append(current_best if current_best > -float("inf") else None)
+    ax = axes[0]
+    grouped = {}
+    for row in cycle_history:
+        grouped.setdefault(row["worker_id"], []).append(row)
 
-    # ---- CHART 1: Score progression ----
-    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-    fig.suptitle("AutoDock: KRAS G12C Autonomous Search Results\n"
-                 "Target: PDB 6OIM | GPU: NVIDIA H200 | %s" % datetime.now().strftime("%Y-%m-%d %H:%M"),
-                 fontsize=13, fontweight="bold")
+    for worker_id, rows in grouped.items():
+        ordered = sorted(rows, key=lambda row: row["cycle"])
+        running_best = []
+        current = float("-inf")
+        for row in ordered:
+            value = row["best_score"]
+            if value is not None and value > current:
+                current = value
+            running_best.append(current if current > float("-inf") else None)
 
-    # 1a: Running best score
-    ax = axes[0, 0]
-    valid_rb = [(i, s) for i, s in zip(cycle_ids, running_best) if s is not None]
-    if valid_rb:
-        ax.plot([x[0] for x in valid_rb], [x[1] for x in valid_rb],
-                "b-", linewidth=2, label="Running best")
-        # Per-cycle scores
-        valid_cs = [(i, s) for i, s in zip(cycle_ids, best_scores) if s is not None and s > 0]
-        if valid_cs:
-            ax.scatter([x[0] for x in valid_cs], [x[1] for x in valid_cs],
-                       c="lightblue", s=15, alpha=0.5, label="Per-cycle best")
-        # Reference lines
-        ax.axhline(y=0.6820, color="red", linestyle="--", alpha=0.7, label="Sotorasib (0.682)")
-        ax.axhline(y=0.6797, color="orange", linestyle="--", alpha=0.7, label="Adagrasib (0.680)")
+        valid = [(row["cycle"], score) for row, score in zip(ordered, running_best) if score is not None]
+        if valid:
+            ax.plot(
+                [item[0] for item in valid],
+                [item[1] for item in valid],
+                linewidth=2,
+                label=f"Worker {worker_id}",
+            )
+    ax.set_title("Running Best Composite Score by Worker")
     ax.set_xlabel("Cycle")
-    ax.set_ylabel("Composite Score")
-    ax.set_title("Score Progression vs FDA-Approved Drugs")
-    ax.legend(fontsize=8)
+    ax.set_ylabel("Internal Search Objective")
     ax.grid(True, alpha=0.3)
+    ax.legend()
 
-    # 1b: Docking score distribution
-    ax = axes[0, 1]
-    dock_scores = [d[0] for d in all_docking if d[0] is not None and d[0] > -20]
-    if dock_scores:
-        ax.hist(dock_scores, bins=40, color="steelblue", edgecolor="white", alpha=0.8)
-        ax.axvline(x=-7.4, color="red", linestyle="--", label="Sotorasib (-7.4)")
-        ax.axvline(x=-7.7, color="orange", linestyle="--", label="Adagrasib (-7.7)")
-        if top_hits:
-            best_dock = top_hits[0][2]
-            if best_dock and best_dock > -20:
-                ax.axvline(x=best_dock, color="green", linestyle="--",
-                           label="Our best (%.1f)" % best_dock)
-    ax.set_xlabel("Docking Score (kcal/mol)")
-    ax.set_ylabel("Count")
-    ax.set_title("Docking Score Distribution")
-    ax.legend(fontsize=8)
-    ax.grid(True, alpha=0.3)
-
-    # 1c: Throughput
-    ax = axes[1, 0]
-    if docked_counts:
-        ax.bar(cycle_ids, docked_counts, color="teal", alpha=0.7)
-        ax.set_xlabel("Cycle")
-        ax.set_ylabel("Molecules Docked")
-        ax.set_title("Throughput per Cycle")
-        ax.grid(True, alpha=0.3)
-
-    # 1d: Population diversity
-    ax = axes[1, 1]
-    valid_div = [(i, d) for i, d in zip(cycle_ids, diversities) if d is not None]
-    if valid_div:
-        ax.plot([x[0] for x in valid_div], [x[1] for x in valid_div],
-                "purple", linewidth=2)
-        ax.axhline(y=0.3, color="red", linestyle=":", alpha=0.5, label="Diversity floor")
+    ax = axes[1]
+    for worker_id, rows in grouped.items():
+        ordered = sorted(rows, key=lambda row: row["cycle"])
+        ax.plot(
+            [row["cycle"] for row in ordered],
+            [row["molecules_docked"] for row in ordered],
+            label=f"Worker {worker_id} docked",
+        )
+    ax.set_title("Docking Throughput by Worker")
     ax.set_xlabel("Cycle")
-    ax.set_ylabel("Diversity (unique fraction)")
-    ax.set_title("Population Diversity")
-    ax.set_ylim(0, 1)
-    ax.legend(fontsize=8)
+    ax.set_ylabel("Docking Events")
     ax.grid(True, alpha=0.3)
+    ax.legend()
 
     fig.tight_layout()
-    fig.savefig(os.path.join(output_dir, "progress.png"), dpi=150)
+    fig.savefig(output_path, dpi=150)
     plt.close(fig)
 
-    # ---- CHART 2: Top hits comparison ----
-    fig, axes = plt.subplots(1, 3, figsize=(15, 5))
-    fig.suptitle("Top Hits vs FDA-Approved KRAS G12C Drugs", fontsize=13, fontweight="bold")
 
-    if top_hits:
-        top10 = top_hits[:10]
-        labels = ["Hit %d" % (i+1) for i in range(len(top10))] + ["Sotorasib", "Adagrasib"]
+def _plot_comparison(report: dict, output_path: str) -> None:
+    top_hits = report["top_hits"][:5]
+    benchmark_scores = report["benchmarks"]["scores"]
+    benchmark_names = list(benchmark_scores.keys())
+    if not top_hits or not benchmark_names:
+        return
 
-        # Composite scores
-        ax = axes[0]
-        scores = [h[1] for h in top10] + [0.6820, 0.6797]
-        colors = ["steelblue"] * len(top10) + ["red", "orange"]
-        bars = ax.barh(labels, scores, color=colors)
-        ax.set_xlabel("Composite Score")
-        ax.set_title("Composite Score")
-        ax.grid(True, alpha=0.3, axis="x")
+    labels = [f"Hit {idx + 1}" for idx in range(len(top_hits))] + benchmark_names
+    colors = ["steelblue"] * len(top_hits) + ["firebrick", "darkorange"][:len(benchmark_names)]
 
-        # Docking scores
-        ax = axes[1]
-        docks = [h[2] if h[2] and h[2] > -20 else 0 for h in top10] + [-7.4, -7.7]
-        ax.barh(labels, [-d for d in docks], color=colors)
-        ax.set_xlabel("Binding Affinity (|kcal/mol|)")
-        ax.set_title("Docking Score (higher = better)")
-        ax.grid(True, alpha=0.3, axis="x")
+    fig, axes = plt.subplots(1, 3, figsize=(16, 5))
+    fig.suptitle("Raw Metric Comparison With Approved KRAS G12C References", fontsize=13, fontweight="bold")
 
-        # QED
-        ax = axes[2]
-        qeds = [h[3] for h in top10] + [0.359, 0.358]
-        ax.barh(labels, qeds, color=colors)
-        ax.set_xlabel("QED (Drug-likeness)")
-        ax.set_title("Drug-likeness")
-        ax.grid(True, alpha=0.3, axis="x")
+    comp_values = [hit["composite"] for hit in top_hits] + [
+        benchmark_scores[name].get("composite_score") for name in benchmark_names
+    ]
+    axes[0].barh(labels, comp_values, color=colors)
+    axes[0].set_title("Internal Search Objective")
+    axes[0].grid(True, alpha=0.3, axis="x")
+
+    docking_values = [abs(hit["docking"] or 0) for hit in top_hits] + [
+        abs(benchmark_scores[name].get("docking_score") or 0) for name in benchmark_names
+    ]
+    axes[1].barh(labels, docking_values, color=colors)
+    axes[1].set_title("|Docking Score|")
+    axes[1].grid(True, alpha=0.3, axis="x")
+
+    qed_values = [hit["qed"] or 0 for hit in top_hits] + [
+        benchmark_scores[name].get("qed") or 0 for name in benchmark_names
+    ]
+    axes[2].barh(labels, qed_values, color=colors)
+    axes[2].set_title("QED")
+    axes[2].grid(True, alpha=0.3, axis="x")
 
     fig.tight_layout()
-    fig.savefig(os.path.join(output_dir, "comparison.png"), dpi=150)
+    fig.savefig(output_path, dpi=150)
     plt.close(fig)
 
-    # ---- JSON REPORT ----
-    report = {
-        "timestamp": datetime.utcnow().isoformat() + "Z",
-        "summary": {
-            "total_cycles": len(cycles),
-            "total_molecules_scored": total_mols,
-            "total_positive_hits": total_positive,
-            "best_composite_score": round(running_best[-1], 4) if running_best and running_best[-1] else None,
-            "best_smiles": top_hits[0][0] if top_hits else None,
-            "best_docking_score": round(top_hits[0][2], 1) if top_hits and top_hits[0][2] else None,
-            "gpu": "NVIDIA H200 141GB",
-            "target": "KRAS G12C (PDB 6OIM)",
-        },
-        "benchmarks": {
-            "sotorasib": {"composite": 0.6820, "docking": -7.4, "qed": 0.359, "sa": 3.8, "mw": 560.6},
-            "adagrasib": {"composite": 0.6797, "docking": -7.7, "qed": 0.358, "sa": 4.2, "mw": 604.1},
-        },
-        "top_hits": [
-            {"rank": i+1, "smiles": h[0], "composite": round(h[1], 4),
-             "docking": round(h[2], 1) if h[2] else None,
-             "qed": round(h[3], 3), "sa": round(h[4], 1), "mw": round(h[5], 1)}
-            for i, h in enumerate(top_hits[:20])
-        ],
-        "cycle_history": [
-            {"cycle": c[0], "best_score": round(c[1], 4) if c[1] and c[1] > -1e10 else None,
-             "docked": c[2], "diversity": round(c[3], 2) if c[3] else None}
-            for c in cycles
-        ],
-    }
 
-    with open(os.path.join(output_dir, "latest_report.json"), "w") as f:
-        json.dump(report, f, indent=2)
+def _write_report(report: dict, output_dir: str) -> tuple[str, str]:
+    os.makedirs(output_dir, exist_ok=True)
+    report_path = os.path.join(output_dir, "report.json")
+    latest_path = os.path.join(output_dir, "latest_report.json")
+    text = json.dumps(report, indent=2, sort_keys=True)
+    Path(report_path).write_text(text + "\n", encoding="utf-8")
+    Path(latest_path).write_text(text + "\n", encoding="utf-8")
+    return report_path, latest_path
 
-    print("Report: %d cycles, %d molecules, best=%.4f" % (
-        len(cycles), total_mols, report["summary"]["best_composite_score"] or 0))
-    print("Charts saved to %s/" % output_dir)
+
+def generate_all(db_path: str, output_dir: str, run_id: str | None = None) -> dict:
+    report = build_run_report_data(db_path, run_id)
+    report["timestamp"] = utc_now_iso()
+    report["limitations"] = [
+        "Composite score is an internal search objective, not a medicinal-chemistry truth metric.",
+        "Docking remains a non-covalent approximation and cannot establish covalent pose correctness.",
+        "hERG and warhead components remain heuristic until replaced by externally validated predictors.",
+        "Fragment-sized hits must not be framed as better drugs than approved clinical compounds.",
+    ]
+
+    os.makedirs(output_dir, exist_ok=True)
+    progress_path = os.path.join(output_dir, "progress.png")
+    comparison_path = os.path.join(output_dir, "comparison.png")
+    _plot_progress(report, progress_path)
+    _plot_comparison(report, comparison_path)
+
+    report_path, latest_path = _write_report(report, output_dir)
+
+    run_record = load_run_record(db_path, report["run"]["run_id"])
+    manifest = refresh_snapshot_manifest(
+        snapshot_dir=output_dir,
+        run_record=run_record,
+        db_path=db_path,
+        extra_artifacts=[
+            ("report_json", report_path),
+            ("progress_chart", progress_path),
+            ("comparison_chart", comparison_path),
+        ],
+    )
+    update_run_manifest(db_path, report["run"]["run_id"], manifest["manifest_path"], manifest["manifest_hash"])
+
+    report["run"]["manifest_path"] = manifest["manifest_path"]
+    report["run"]["manifest_hash"] = manifest["manifest_hash"]
+    report["run"]["snapshot_dir"] = output_dir
+    report["run"]["artifact_uris"].update(
+        {
+            "snapshot_manifest": manifest["manifest_path"],
+            "report_json": report_path,
+            "progress_chart": progress_path,
+            "comparison_chart": comparison_path,
+        }
+    )
+    report_path, latest_path = _write_report(report, output_dir)
+
+    manifest = refresh_snapshot_manifest(
+        snapshot_dir=output_dir,
+        run_record=load_run_record(db_path, report["run"]["run_id"]),
+        db_path=db_path,
+        extra_artifacts=[
+            ("report_json", report_path),
+            ("progress_chart", progress_path),
+            ("comparison_chart", comparison_path),
+        ],
+    )
+    update_run_manifest(db_path, report["run"]["run_id"], manifest["manifest_path"], manifest["manifest_hash"])
+
+    report["run"]["manifest_path"] = manifest["manifest_path"]
+    report["run"]["manifest_hash"] = manifest["manifest_hash"]
+    report["run"]["snapshot_dir"] = output_dir
+    report["run"]["artifact_uris"]["snapshot_manifest"] = manifest["manifest_path"]
+    _write_report(report, output_dir)
+
+    print(
+        "Report:",
+        report["run"]["run_id"],
+        f"events={report['summary']['total_event_count']}",
+        f"best={report['summary']['best_composite_score']}",
+    )
+    return report
 
 
 if __name__ == "__main__":
-    import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default=os.path.join(PROJECT_ROOT, "results", "reports"))
     parser.add_argument("--db", default=os.path.join(PROJECT_ROOT, "results", "results.db"))
+    parser.add_argument("--run-id", default=None)
     args = parser.parse_args()
-    generate_all(db_path=args.db, output_dir=args.output)
+    generate_all(db_path=args.db, output_dir=args.output, run_id=args.run_id)

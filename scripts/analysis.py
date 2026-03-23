@@ -21,28 +21,34 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from ledger import resolve_run_id
 
-def load_data(db_path: str) -> tuple:
+
+def load_data(db_path: str, run_id: str = None) -> tuple:
     """Load molecules and cycles from database."""
     conn = sqlite3.connect(db_path)
+    resolved_run_id = resolve_run_id(db_path, run_id)
 
     molecules_df = pd.read_sql_query(
-        "SELECT * FROM molecules WHERE composite_score > -1e10 ORDER BY composite_score DESC",
-        conn
+        "SELECT * FROM molecule_best_per_run WHERE run_id = ? ORDER BY composite_score DESC",
+        conn,
+        params=(resolved_run_id,),
     )
 
     cycles_df = pd.read_sql_query(
-        "SELECT * FROM cycles ORDER BY id",
-        conn
+        "SELECT * FROM cycles WHERE run_id = ? ORDER BY id",
+        conn,
+        params=(resolved_run_id,),
     )
 
     strategy_df = pd.read_sql_query(
-        "SELECT * FROM strategy_log ORDER BY id",
-        conn
+        "SELECT * FROM strategy_log WHERE run_id = ? ORDER BY id",
+        conn,
+        params=(resolved_run_id,),
     )
 
     conn.close()
-    return molecules_df, cycles_df, strategy_df
+    return resolved_run_id, molecules_df, cycles_df, strategy_df
 
 
 def plot_best_score_over_time(cycles_df: pd.DataFrame, output_dir: str):
@@ -209,6 +215,7 @@ def main():
                         help="Database path")
     parser.add_argument("--output", default=os.path.join(PROJECT_ROOT, "results", "plots"),
                         help="Output directory for plots")
+    parser.add_argument("--run-id", default=None, help="Run identifier to analyze")
     args = parser.parse_args()
 
     if not os.path.exists(args.db):
@@ -223,11 +230,12 @@ def main():
     print(f"  Output:   {args.output}")
     print()
 
-    molecules_df, cycles_df, strategy_df = load_data(args.db)
+    run_id, molecules_df, cycles_df, strategy_df = load_data(args.db, args.run_id)
 
-    print(f"  Total molecules: {len(molecules_df):,}")
+    print(f"  Best-per-SMILES rows: {len(molecules_df):,}")
     print(f"  Total cycles:    {len(cycles_df):,}")
     print(f"  Strategy experiments: {len(strategy_df):,}")
+    print(f"  Run ID:          {run_id}")
 
     # Generate plots
     print("\nGenerating plots...")

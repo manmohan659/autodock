@@ -11,12 +11,14 @@ services:
   orchestrator:
     build: .
     command: >
-      python orchestrator.py
-        --num-gpus ${NUM_GPUS:-1}
+      python scripts/run.py
+        --gpus ${GPU_IDS:-all}
         --strategy ${STRATEGY:-island}
         --db /app/results/results.db
-        --config configs/kras_g12c.yaml
+        --target configs/kras_g12c.yaml
         --cycles ${MAX_CYCLES:--1}
+        --run-id ${RUN_ID:-docker-run}
+        --seed ${SEED:-0}
     volumes:
       - autodock-results:/app/results
       - autodock-data:/app/data
@@ -35,10 +37,12 @@ services:
   worker:
     build: .
     command: >
-      python run.py
+      python scripts/run.py
         --gpus 0
         --cycles ${MAX_CYCLES:--1}
         --db /app/results/results.db
+        --run-id ${RUN_ID:-docker-worker}
+        --seed ${SEED:-0}
     volumes:
       - autodock-results:/app/results
       - autodock-data:/app/data
