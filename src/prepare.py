@@ -29,13 +29,13 @@ import numpy as np
 # Constants (fixed, do not modify)
 # ---------------------------------------------------------------------------
 
-CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+CACHE_DIR = os.path.join(PROJECT_ROOT, "data")
 RECEPTOR_DIR = os.path.join(CACHE_DIR, "receptor")
 FRAGMENT_DIR = os.path.join(CACHE_DIR, "fragments")
 ADMET_DIR = os.path.join(CACHE_DIR, "admet_models")
 
-DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "configs", "kras_g12c.yaml")
+DEFAULT_CONFIG = os.path.join(PROJECT_ROOT, "configs", "kras_g12c.yaml")
 
 # Fragment library parameters
 FRAGMENT_MAX_MW = 300.0

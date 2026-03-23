@@ -8,9 +8,8 @@ import os
 import sys
 from datetime import datetime
 
-# Add ad_env to path
-sys.path.insert(0, "/root/autodock")
-os.environ["PATH"] = "/root/ad_env/bin:" + os.environ.get("PATH", "")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 import matplotlib
 matplotlib.use("Agg")
@@ -18,7 +17,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-def generate_all(db_path="results/results.db", output_dir="results/reports"):
+def generate_all(db_path=None, output_dir=None):
+    if db_path is None:
+        db_path = os.path.join(PROJECT_ROOT, "results", "results.db")
+    if output_dir is None:
+        output_dir = os.path.join(PROJECT_ROOT, "results", "reports")
     os.makedirs(output_dir, exist_ok=True)
     conn = sqlite3.connect(db_path)
 
@@ -208,4 +211,9 @@ def generate_all(db_path="results/results.db", output_dir="results/reports"):
 
 
 if __name__ == "__main__":
-    generate_report()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", default=os.path.join(PROJECT_ROOT, "results", "reports"))
+    parser.add_argument("--db", default=os.path.join(PROJECT_ROOT, "results", "results.db"))
+    args = parser.parse_args()
+    generate_all(db_path=args.db, output_dir=args.output)

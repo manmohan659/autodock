@@ -1,0 +1,58 @@
+[13:31:14] DEPRECATION WARNING: please use MorganGenerator
+[13:31:14] DEPRECATION WARNING: please use MorganGenerator
+[13:31:14] DEPRECATION WARNING: please use MorganGenerator
+[13:31:14] DEPRECATION WARNING: please use MorganGenerator
+[13:31:14] DEPRECATION WARNING: please use MorganGenerator
+[13:31:14] DEPRECATION WARNING: please use MorganGenerator
+[13:31:14] DEPRECATION WARNING: please use MorganGenerator
+[13:31:14] DEPRECATION WARNING: please use MorganGenerator
+[13:31:14] DEPRECATION WARNING: please use MorganGenerator
+[13:31:14] DEPRECATION WARNING: please use MorganGenerator
+[13:31:14] DEPRECATION WARNING: please use MorganGenerator
+AUTODOCK AUDIT REPORT
+Generated: 2026-03-23 13:31:13 UTC
+============================================================
+
+TOP 10 HITS (independently verified):
+   1. score=0.9373 dock=-9.3 qed=0.793 sa=2.5 mw=321.3
+      SMILES: C=CC(=O)NC(=O)NC(=O)N1Cc2ccccc2-c2ccccc21
+      Valid=True MW_ok=True QED_ok=True Warhead=True Tanimoto=0.129 Novel=True
+   2. score=0.9369 dock=-9.0 qed=0.758 sa=2.2 mw=297.3
+      SMILES: C=CC(=O)NC(=O)NC(=O)NCc1cccc2ccccc12
+      Valid=True MW_ok=True QED_ok=True Warhead=True Tanimoto=0.143 Novel=True
+   3. score=0.9346 dock=-9.3 qed=0.750 sa=2.3 mw=337.4
+      SMILES: C=CC(=O)NC(=O)NC(=O)NCc1ccccc1-c1ccccc1C
+      Valid=True MW_ok=True QED_ok=True Warhead=True Tanimoto=0.140 Novel=True
+   4. score=0.9305 dock=-8.8 qed=0.820 sa=2.7 mw=361.4
+      SMILES: C=CC(=O)NC(=O)NC(=O)c1ccccncccc1Cc1ccccc1
+      Valid=True MW_ok=True QED_ok=True Warhead=True Tanimoto=0.124 Novel=True
+   5. score=0.9293 dock=-9.0 qed=0.733 sa=2.2 mw=337.4
+      SMILES: C=CC(=O)NC(=O)NC(=O)NCc1ccccc1Cc1ccccc1
+      Valid=True MW_ok=True QED_ok=True Warhead=True Tanimoto=0.109 Novel=True
+   6. score=0.9284 dock=-8.9 qed=0.787 sa=2.7 mw=375.4
+      SMILES: C=CC(=O)NC(=O)NC(=O)Cc1ccccncccc1Cc1ccccc1
+      Valid=True MW_ok=True QED_ok=True Warhead=True Tanimoto=0.124 Novel=True
+   7. score=0.9266 dock=-8.9 qed=0.733 sa=2.2 mw=337.4
+      SMILES: C=CC(=O)NC(=O)NC(=O)NCCc1ccccc1-c1ccccc1
+      Valid=True MW_ok=True QED_ok=True Warhead=True Tanimoto=0.107 Novel=True
+   8. score=0.9262 dock=-8.8 qed=0.753 sa=2.2 mw=325.3
+      SMILES: C=CC(=O)NC(=O)NC(=O)Nc1ccccc1Oc1ccccc1
+      Valid=True MW_ok=True QED_ok=True Warhead=True Tanimoto=0.131 Novel=True
+   9. score=0.9253 dock=-8.7 qed=0.796 sa=2.3 mw=334.4
+      SMILES: C=CC(=O)NC(=O)C=CC(=O)NCc1ccccc1-c1ccccc1
+      Valid=True MW_ok=True QED_ok=True Warhead=True Tanimoto=0.110 Novel=True
+  10. score=0.9247 dock=-8.9 qed=0.749 sa=2.4 mw=324.3
+      SMILES: C=CC(=O)NC(=O)NC(=O)NCc1ccccc1-c1ccccn1
+      Valid=True MW_ok=True QED_ok=True Warhead=True Tanimoto=0.136 Novel=True
+
+DATABASE INTEGRITY:
+  Total molecules: 458
+  Positive score: 358
+  Flagged bogus: 100
+  Total cycles: 113
+  Docking range: -14.1 to -6.1 kcal/mol
+  Unique SMILES: 358
+
+REFERENCE (same pipeline):
+  Sotorasib:  composite=0.6820 dock=-7.4 qed=0.359 sa=3.8 mw=560.6
+  Adagrasib:  composite=0.6797 dock=-7.7 qed=0.358 sa=4.2 mw=604.1
