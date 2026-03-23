@@ -1,0 +1,47 @@
+# Target: KRAS wild-type matched-pocket control for selectivity follow-up
+# PDB 4OBE is used here as a practical wild-type GDP-bound control structure.
+# The box below intentionally matches the current KRAS_G12C search box so the
+# follow-up screen is comparable. Before making any selectivity claim, verify
+# the pocket alignment and revise these coordinates if the chosen WT structure
+# requires a different placement.
+
+target:
+  name: "KRAS_WT"
+  pdb_id: "4OBE"
+  chain: "A"
+  description: "KRAS wild-type matched-pocket control for post-search selectivity screening"
+  mechanism: "comparative_control"
+
+binding_site:
+  center_x: 1.872
+  center_y: -8.260
+  center_z: -1.361
+  size_x: 25.0
+  size_y: 25.0
+  size_z: 25.0
+
+docking:
+  exhaustiveness: 32
+  num_modes: 9
+  energy_range: 3.0
+
+search:
+  time_budget_seconds: 300
+
+scoring:
+  aggregation: "geometric_mean"
+  w_docking: 2.0
+  w_qed: 1.0
+  w_sa: 1.0
+  w_tox: 1.0
+  w_warhead: 1.5
+  max_lipinski_violations: 2
+  min_mw: 150.0
+  max_mw: 700.0
+  max_herg_toxicity: 0.5
+  dock_score_best: -9.0
+  dock_score_worst: -4.0
+
+known_drugs:
+  sotorasib: "C=CC(=O)N1CCN(c2nc(=O)n(-c3c(C)ccnc3C(C)C)c3nc(-c4c(O)cccc4F)c(F)cc23)[C@@H](C)C1"
+  adagrasib: "C=C(F)C(=O)N1CCN(c2nc(OC[C@@H]3CCCN3C)nc3c2CCN(c2cccc4cccc(Cl)c24)C3)C[C@@H]1CC#N"
