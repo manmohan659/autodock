@@ -223,8 +223,7 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
                        batch_dock, _parse_pdbqt_score,
                        MAX_LIPINSKI_VIOLATIONS, MAX_MW, MIN_MW)
     from search import (initialize_population, evolve_one_generation,
-                        generate_diverse_candidates, selfies_to_smiles,
-                        population_diversity, get_scaffold,
+                        selfies_to_smiles, population_diversity,
                         NUM_GENERATIONS_PER_CYCLE, POPULATION_SIZE)
 
     bs = config["binding_site"]
@@ -252,32 +251,33 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
     cycle_molecules = []
 
     while time.time() - t_start < time_budget:
-        # --- STAGE 1: Diverse candidate generation (CPU, fast) ---
-        # Evolves population, groups by Murcko scaffold, selects top candidates
-        # from multiple scaffold families. This ensures GPU docking time is spent
-        # on diverse molecules, not 400 variants of the same scaffold.
-        diverse_candidates, scaffold_stats, population = generate_diverse_candidates(
-            population, all_scores, fragment_library
-        )
+        # --- STAGE 1: Convert + Filter (fast, single-threaded) ---
+        smiles_list = []
+        valid_indices = []
+        for i, sel in enumerate(population):
+            smi = selfies_to_smiles(sel)
+            if smi is not None:
+                smiles_list.append(smi)
+                valid_indices.append(i)
 
-        if not diverse_candidates:
-            print(f"  [Worker {gpu_id}] WARNING: no valid candidates generated!")
+        if not smiles_list:
+            print(f"  [Worker {gpu_id}] WARNING: no valid molecules in population!")
             break
 
-        # Apply hard filters
-        dock_candidates = []
-        all_scores = [0.0] * len(population)
-        for sel, smi, props, pop_idx in diverse_candidates:
+        # Fast CPU property filter (microseconds per molecule)
+        dock_candidates = []  # (smiles, props, pop_idx)
+        for j, smi in enumerate(smiles_list):
+            props = compute_properties(smi)
+            if props is None:
+                continue
             if props["lipinski_violations"] > MAX_LIPINSKI_VIOLATIONS:
-                all_scores[pop_idx] = float("-inf")
+                all_scores[valid_indices[j]] = float("-inf")
                 continue
             if props["mw"] > MAX_MW or props["mw"] < MIN_MW:
-                all_scores[pop_idx] = float("-inf")
+                all_scores[valid_indices[j]] = float("-inf")
                 continue
-            dock_candidates.append((smi, props, pop_idx))
+            dock_candidates.append((smi, props, valid_indices[j]))
             total_scored += 1
-
-        n_scaffolds = len(scaffold_stats)
 
         # --- STAGE 2: Parallel ligand preparation (CPU-bound, use all cores) ---
         if dock_candidates:
@@ -381,15 +381,16 @@ def run_one_cycle(gpu_id: int, db_path: str, cycle_id: int,
                             "composite_score": composite,
                         })
 
-        # Population already evolved inside generate_diverse_candidates()
+        # --- STAGE 5: Evolve population for next generation ---
+        population = evolve_one_generation(population, all_scores, fragment_library)
+        all_scores = [0.0] * len(population)
         generation += 1
 
         elapsed = time.time() - t_start
         remaining = max(0, time_budget - elapsed)
         print(f"\r  [Worker {gpu_id}] gen {generation} | "
               f"best: {best_score:.4f} | scored: {total_scored} | "
-              f"docked: {total_docked} | scaffolds: {n_scaffolds} | "
-              f"remaining: {remaining:.0f}s    ",
+              f"docked: {total_docked} | remaining: {remaining:.0f}s    ",
               end="", flush=True)
 
     print()  # newline after \r

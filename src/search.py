@@ -31,8 +31,8 @@ MIN_SELFIES_TOKENS = 5       # Minimum molecule size
 MAX_SELFIES_TOKENS = 80      # Maximum molecule size
 
 # Scaffold diversity settings
-NUM_SCAFFOLD_GROUPS = 8       # Explore this many different scaffold families per cycle
-CANDIDATES_PER_GROUP = 50     # Top candidates per scaffold sent to GPU for docking
+MAX_ELITES_PER_SCAFFOLD = 2   # Prevent one scaffold family from monopolizing elites
+SCAFFOLD_RARITY_BONUS = 0.05  # Small boost for underrepresented scaffold families
 
 # ---------------------------------------------------------------------------
 # SELFIES alphabet (drug-like tokens)
@@ -201,21 +201,27 @@ def evolve_one_generation(population: list, scores: list,
     pop_size = len(population)
     n_elite = max(1, int(pop_size * ELITE_FRACTION))
     n_fresh = max(1, int(pop_size * 0.05))  # 5% fresh blood
+    scaffold_keys = _population_scaffold_keys(population)
 
-    # Sort by score (highest first)
-    sorted_indices = sorted(range(pop_size), key=lambda i: scores[i], reverse=True)
-
-    # Keep elites
-    new_population = [population[i] for i in sorted_indices[:n_elite]]
+    # Keep elites, but cap how many come from any one scaffold family.
+    new_population = _select_scaffold_balanced_elites(
+        population, scores, n_elite, scaffold_keys=scaffold_keys
+    )
 
     # Generate offspring
     while len(new_population) < pop_size - n_fresh:
         if random.random() < CROSSOVER_RATE:
-            p1_idx = tournament_select(population, scores)
-            p2_idx = tournament_select(population, scores)
+            p1_idx = scaffold_aware_tournament_select(
+                population, scores, scaffold_keys=scaffold_keys
+            )
+            p2_idx = scaffold_aware_tournament_select(
+                population, scores, scaffold_keys=scaffold_keys
+            )
             child = crossover_selfies(population[p1_idx], population[p2_idx])
         else:
-            p_idx = tournament_select(population, scores)
+            p_idx = scaffold_aware_tournament_select(
+                population, scores, scaffold_keys=scaffold_keys
+            )
             child = population[p_idx]
 
         if random.random() < MUTATION_RATE:
@@ -233,14 +239,15 @@ def evolve_one_generation(population: list, scores: list,
 
 
 # ---------------------------------------------------------------------------
-# Scaffold-aware diverse candidate generation
+# Scaffold diversity helpers
 # ---------------------------------------------------------------------------
 
 def get_scaffold(smiles: str) -> str:
     """
     Get Murcko scaffold (core ring system) of a molecule.
     Standard method: Bemis & Murcko, J Med Chem 39:2887-2893 (1996).
-    Built into RDKit — not our invention.
+    For acyclic molecules, fall back to canonical SMILES so they do not all
+    collapse into one empty scaffold bucket.
     """
     from rdkit.Chem.Scaffolds import MurckoScaffold
     mol = Chem.MolFromSmiles(smiles)
@@ -248,114 +255,80 @@ def get_scaffold(smiles: str) -> str:
         return ""
     try:
         scaffold = MurckoScaffold.GetScaffoldForMol(mol)
-        return Chem.MolToSmiles(scaffold)
+        scaffold_smiles = Chem.MolToSmiles(scaffold)
+        if scaffold_smiles:
+            return scaffold_smiles
+        return f"acyclic:{Chem.MolToSmiles(mol)}"
     except Exception:
         return ""
 
 
-def generate_diverse_candidates(population: list, scores: list,
-                                fragment_library: list,
-                                n_scaffold_groups: int = NUM_SCAFFOLD_GROUPS,
-                                candidates_per_group: int = CANDIDATES_PER_GROUP,
-                                ) -> tuple:
+def _population_scaffold_keys(population: list) -> list:
+    """Map each individual to a scaffold bucket used for diversity-aware selection."""
+    scaffold_keys = []
+    for idx, sel in enumerate(population):
+        smiles = selfies_to_smiles(sel)
+        scaffold = get_scaffold(smiles) if smiles is not None else ""
+        scaffold_keys.append(scaffold or f"invalid:{idx}")
+    return scaffold_keys
+
+
+def _select_scaffold_balanced_elites(population: list, scores: list, n_elite: int,
+                                     scaffold_keys: list = None) -> list:
     """
-    Two-phase diverse candidate generation for a single GPU.
-
-    Phase 1 (CPU, fast):
-      - Evolve population normally
-      - Convert all to SMILES, compute Murcko scaffolds
-      - Group by scaffold family
-      - From each scaffold group, pick the top candidates by property score
-        (QED + SA + warhead — NO docking, this is free)
-      - Ensure at least n_scaffold_groups different scaffolds are represented
-
-    Phase 2 (GPU):
-      - Return the diverse candidate set for docking
-      - The caller (worker.py) docks them all in one GPU batch
-
-    Returns:
-      (diverse_candidates, scaffold_stats)
-      where diverse_candidates = [(selfies, smiles, props, pop_idx), ...]
-      and scaffold_stats = {scaffold: count, ...}
-
-    Why this is grounded:
-      - Murcko scaffolds: standard since 1996, built into RDKit
-      - Property scores: deterministic RDKit functions
-      - We don't invent any new scoring — just use cheap scores to decide
-        what's WORTH spending GPU time on
-      - Every molecule that gets docked goes through the same score.py pipeline
+    Keep the top molecules while capping duplicates from the same scaffold family.
+    If the cap is too strict for the available chemistry, fill the remainder by score.
     """
-    from score import compute_properties
+    if scaffold_keys is None:
+        scaffold_keys = _population_scaffold_keys(population)
 
-    pop_size = len(population)
+    sorted_indices = sorted(range(len(population)), key=lambda i: scores[i], reverse=True)
+    scaffold_counts = {}
+    selected = []
+    selected_set = set()
 
-    # Step 1: Evolve (standard GA, same as before)
-    new_population = evolve_one_generation(population, scores, fragment_library)
-
-    # Step 2: Convert and compute properties (CPU, microseconds per molecule)
-    candidates_by_scaffold = {}  # scaffold -> [(property_score, selfies, smiles, props, idx)]
-
-    for i, sel in enumerate(new_population):
-        smi = selfies_to_smiles(sel)
-        if smi is None:
+    for idx in sorted_indices:
+        scaffold = scaffold_keys[idx]
+        if scaffold_counts.get(scaffold, 0) >= MAX_ELITES_PER_SCAFFOLD:
             continue
+        scaffold_counts[scaffold] = scaffold_counts.get(scaffold, 0) + 1
+        selected.append(population[idx])
+        selected_set.add(idx)
+        if len(selected) == n_elite:
+            return selected
 
-        props = compute_properties(smi)
-        if props is None:
+    for idx in sorted_indices:
+        if idx in selected_set:
             continue
+        selected.append(population[idx])
+        if len(selected) == n_elite:
+            break
 
-        # Quick property score (no docking — this is the "free" screening)
-        # Only uses QED + SA + warhead presence
-        prop_score = props["qed"] * 0.4 + ((10 - props["sa_score"]) / 9) * 0.3
-        if props.get("has_warhead", False):
-            prop_score += 0.3  # Warhead bonus
+    return selected
 
-        scaffold = get_scaffold(smi)
-        if scaffold not in candidates_by_scaffold:
-            candidates_by_scaffold[scaffold] = []
-        candidates_by_scaffold[scaffold].append((prop_score, sel, smi, props, i))
 
-    # Step 3: Diverse selection across scaffold families
-    # Sort scaffolds by their best candidate's property score
-    scaffold_ranking = sorted(
-        candidates_by_scaffold.keys(),
-        key=lambda s: max(c[0] for c in candidates_by_scaffold[s]),
-        reverse=True
-    )
+def scaffold_aware_tournament_select(population: list, scores: list,
+                                     k: int = TOURNAMENT_SIZE,
+                                     scaffold_keys: list = None) -> int:
+    """
+    Tournament selection with a small bonus for underrepresented scaffolds.
+    The bonus is intentionally small so docking score remains the primary signal.
+    """
+    if scaffold_keys is None:
+        scaffold_keys = _population_scaffold_keys(population)
 
-    diverse_candidates = []
-    scaffold_stats = {}
+    scaffold_counts = {}
+    for scaffold in scaffold_keys:
+        scaffold_counts[scaffold] = scaffold_counts.get(scaffold, 0) + 1
 
-    # Round-robin: take top candidates from each scaffold group
-    # This ensures no single scaffold dominates the docking batch
-    slots_remaining = candidates_per_group * n_scaffold_groups
-    scaffolds_used = scaffold_ranking[:n_scaffold_groups] if len(scaffold_ranking) >= n_scaffold_groups else scaffold_ranking
+    candidates = random.sample(range(len(population)), min(k, len(population)))
 
-    for scaffold in scaffolds_used:
-        group = sorted(candidates_by_scaffold[scaffold], key=lambda c: c[0], reverse=True)
-        take = min(candidates_per_group, len(group))
-        for j in range(take):
-            prop_score, sel, smi, props, idx = group[j]
-            diverse_candidates.append((sel, smi, props, idx))
-        scaffold_stats[scaffold] = take
-        slots_remaining -= take
+    def adjusted_score(idx: int) -> tuple:
+        scaffold = scaffold_keys[idx]
+        rarity_bonus = SCAFFOLD_RARITY_BONUS / scaffold_counts[scaffold]
+        return (scores[idx] + rarity_bonus, scores[idx])
 
-    # Fill remaining slots from any scaffold (best property scores first)
-    if slots_remaining > 0:
-        all_remaining = []
-        used_smiles = {c[1] for c in diverse_candidates}
-        for scaffold, group in candidates_by_scaffold.items():
-            for c in group:
-                if c[2] not in used_smiles:
-                    all_remaining.append(c)
-        all_remaining.sort(key=lambda c: c[0], reverse=True)
-        for c in all_remaining[:slots_remaining]:
-            prop_score, sel, smi, props, idx = c
-            diverse_candidates.append((sel, smi, props, idx))
-            scaffold = get_scaffold(smi)
-            scaffold_stats[scaffold] = scaffold_stats.get(scaffold, 0) + 1
-
-    return diverse_candidates, scaffold_stats, new_population
+    return max(candidates, key=adjusted_score)
 
 
 # ---------------------------------------------------------------------------
