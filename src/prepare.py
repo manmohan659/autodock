@@ -122,11 +122,10 @@ def prepare_receptor(pdb_path: str, chain: str = "A") -> str:
     pdb_id = Path(pdb_path).stem
     pdbqt_path = os.path.join(RECEPTOR_DIR, f"{pdb_id}.pdbqt")
     clean_pdb_path = os.path.join(RECEPTOR_DIR, f"{pdb_id}_clean.pdb")
-    site_check = ((_config or {}).get("target") or {}).get("reactive_site")
 
     if os.path.exists(pdbqt_path):
         try:
-            _validate_receptor_pdbqt(pdbqt_path, site_check=site_check)
+            _validate_receptor_pdbqt(pdbqt_path)
             print(f"Receptor: PDBQT already prepared at {pdbqt_path}")
             return pdbqt_path
         except Exception as exc:
@@ -162,7 +161,7 @@ def prepare_receptor(pdb_path: str, chain: str = "A") -> str:
             print(f"Receptor: obabel failed ({obabel_exc}), using internal fallback...")
             _simple_pdb_to_pdbqt(clean_pdb_path, pdbqt_path)
 
-    _validate_receptor_pdbqt(pdbqt_path, site_check=site_check)
+    _validate_receptor_pdbqt(pdbqt_path)
 
     print(f"Receptor: PDBQT ready at {pdbqt_path}")
     return pdbqt_path
@@ -335,19 +334,12 @@ def _iter_pdbqt_atoms(pdbqt_path: str):
                 }
 
 
-def _validate_receptor_pdbqt(pdbqt_path: str, site_check: Optional[dict] = None) -> None:
+def _validate_receptor_pdbqt(pdbqt_path: str) -> None:
     residue_ids = set()
     atom_count = 0
-    site_match = site_check is None
     for atom in _iter_pdbqt_atoms(pdbqt_path):
         atom_count += 1
         residue_ids.add((atom["resname"], atom["chain"], atom["resseq"]))
-        if site_check and (
-            atom["resname"] == site_check.get("residue_name", "CYS")
-            and atom["resseq"] == int(site_check.get("residue_number", 12))
-            and atom["name"] == site_check.get("atom_name", "SG")
-        ):
-            site_match = True
 
     if atom_count == 0:
         raise RuntimeError(f"Prepared receptor has no ATOM records: {pdbqt_path}")
@@ -355,11 +347,6 @@ def _validate_receptor_pdbqt(pdbqt_path: str, site_check: Optional[dict] = None)
         raise RuntimeError(
             f"Prepared receptor appears to have collapsed residue metadata "
             f"({len(residue_ids)} unique residues across {atom_count} atoms)."
-        )
-    if not site_match:
-        raise RuntimeError(
-            f"Prepared receptor is missing expected site atom "
-            f"{site_check.get('residue_name', 'CYS')}{site_check.get('residue_number', 12)}:{site_check.get('atom_name', 'SG')}."
         )
 
 

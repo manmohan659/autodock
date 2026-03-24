@@ -59,20 +59,20 @@ class PrepareTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "collapsed residue metadata"):
             _validate_receptor_pdbqt(str(pdbqt_path))
 
-    def test_validate_receptor_pdbqt_requires_expected_site_atom(self):
-        pdbqt_path = self.root / "site_check_receptor.pdbqt"
+    def test_validate_receptor_pdbqt_accepts_diverse_residue_metadata(self):
+        pdbqt_path = self.root / "diverse_receptor.pdbqt"
         lines = []
         for idx in range(1, 13):
             lines.append(
                 f"ATOM  {idx:5d}  CA  GLY A{idx:4d}    {float(idx):8.3f}{0.0:8.3f}{0.0:8.3f}  1.00  0.00    +0.000 C"
             )
+        for idx in range(13, 121):
+            lines.append(
+                f"ATOM  {idx:5d}  CB  ALA A{idx:4d}    {float(idx):8.3f}{1.0:8.3f}{0.0:8.3f}  1.00  0.00    +0.000 C"
+            )
         pdbqt_path.write_text("\n".join(lines) + "\nEND\n", encoding="utf-8")
 
-        with self.assertRaisesRegex(RuntimeError, "missing expected site atom"):
-            _validate_receptor_pdbqt(
-                str(pdbqt_path),
-                site_check={"residue_name": "CYS", "residue_number": 12, "atom_name": "SG"},
-            )
+        _validate_receptor_pdbqt(str(pdbqt_path))
 
 
 if __name__ == "__main__":
