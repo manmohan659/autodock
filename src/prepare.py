@@ -124,8 +124,12 @@ def prepare_receptor(pdb_path: str, chain: str = "A") -> str:
     clean_pdb_path = os.path.join(RECEPTOR_DIR, f"{pdb_id}_clean.pdb")
 
     if os.path.exists(pdbqt_path):
-        print(f"Receptor: PDBQT already prepared at {pdbqt_path}")
-        return pdbqt_path
+        try:
+            _validate_receptor_pdbqt(pdbqt_path)
+            print(f"Receptor: PDBQT already prepared at {pdbqt_path}")
+            return pdbqt_path
+        except Exception as exc:
+            print(f"Receptor: existing PDBQT failed validation ({exc}), rebuilding...")
 
     print(f"Receptor: preparing {pdb_id} chain {chain}...")
 
@@ -151,7 +155,13 @@ def prepare_receptor(pdb_path: str, chain: str = "A") -> str:
         _pdb_to_pdbqt_meeko(clean_pdb_path, pdbqt_path)
     except Exception as e:
         print(f"Receptor: meeko failed ({e}), trying obabel...")
-        _pdb_to_pdbqt_obabel(clean_pdb_path, pdbqt_path)
+        try:
+            _pdb_to_pdbqt_obabel(clean_pdb_path, pdbqt_path)
+        except Exception as obabel_exc:
+            print(f"Receptor: obabel failed ({obabel_exc}), using internal fallback...")
+            _simple_pdb_to_pdbqt(clean_pdb_path, pdbqt_path)
+
+    _validate_receptor_pdbqt(pdbqt_path)
 
     print(f"Receptor: PDBQT ready at {pdbqt_path}")
     return pdbqt_path
@@ -171,9 +181,7 @@ def _pdb_to_pdbqt_meeko(pdb_path: str, pdbqt_path: str):
             return
         raise RuntimeError(f"prepare_receptor failed: {result.stderr}")
 
-    # Fallback: simple PDB to PDBQT conversion
-    # Add hydrogens and basic atom typing
-    _simple_pdb_to_pdbqt(pdb_path, pdbqt_path)
+    raise RuntimeError("prepare_receptor binary not found")
 
 
 def _pdb_to_pdbqt_obabel(pdb_path: str, pdbqt_path: str):
@@ -200,10 +208,18 @@ def _simple_pdb_to_pdbqt(pdb_path: str, pdbqt_path: str):
     from rdkit import Chem
     from rdkit.Chem import AllChem
 
+    source_atoms = _load_pdb_atom_records(pdb_path)
+
     # Read PDB with RDKit
     mol = Chem.MolFromPDBFile(pdb_path, removeHs=False, sanitize=False)
     if mol is None:
         raise RuntimeError(f"RDKit could not parse {pdb_path}")
+    if mol.GetNumAtoms() != len(source_atoms):
+        raise RuntimeError(
+            f"Fallback parser lost atom mapping for {pdb_path} "
+            f"({mol.GetNumAtoms()} RDKit atoms vs {len(source_atoms)} PDB atoms). "
+            "Install prepare_receptor or obabel for receptor preparation."
+        )
 
     # Add hydrogens
     mol = Chem.AddHs(mol, addCoords=True)
@@ -225,6 +241,7 @@ def _simple_pdb_to_pdbqt(pdb_path: str, pdbqt_path: str):
     lines = []
     lines.append("REMARK  Prepared by autodock prepare.py")
     conf = mol.GetConformer()
+    hydrogen_counts = {}
     for i, atom in enumerate(mol.GetAtoms()):
         pos = conf.GetAtomPosition(i)
         elem = atom.GetSymbol()
@@ -236,8 +253,8 @@ def _simple_pdb_to_pdbqt(pdb_path: str, pdbqt_path: str):
         except Exception:
             charge = 0.0
 
-        name = f" {elem}{i+1:<3d}"[:4]
-        line = (f"ATOM  {i+1:5d} {name} LIG A   1    "
+        record = _fallback_atom_metadata(atom, i, source_atoms, hydrogen_counts)
+        line = (f"ATOM  {i+1:5d} {record['name']:<4s} {record['resname']:>3s} {record['chain'][:1] or 'A'}{record['resseq']:4d}    "
                 f"{pos.x:8.3f}{pos.y:8.3f}{pos.z:8.3f}"
                 f"  1.00  0.00    {charge:+6.3f} {ad_type:<2s}")
         lines.append(line)
@@ -245,6 +262,92 @@ def _simple_pdb_to_pdbqt(pdb_path: str, pdbqt_path: str):
 
     with open(pdbqt_path, "w") as f:
         f.write("\n".join(lines))
+
+
+def _load_pdb_atom_records(pdb_path: str) -> list[dict]:
+    atoms = []
+    with open(pdb_path, encoding="utf-8") as handle:
+        for line in handle:
+            if not line.startswith(("ATOM", "HETATM")):
+                continue
+            atoms.append(
+                {
+                    "serial": int(line[6:11].strip()),
+                    "name": line[12:16].strip(),
+                    "resname": line[17:20].strip(),
+                    "chain": line[21].strip() or "A",
+                    "resseq": int(line[22:26].strip()),
+                }
+            )
+    if not atoms:
+        raise RuntimeError(f"No atom records found in {pdb_path}")
+    return atoms
+
+
+def _fallback_atom_metadata(atom, atom_index: int, source_atoms: list[dict], hydrogen_counts: dict) -> dict:
+    if atom_index < len(source_atoms):
+        return source_atoms[atom_index]
+
+    if atom.GetSymbol() != "H":
+        raise RuntimeError(f"Unexpected non-hydrogen atom inserted at index {atom_index} during fallback conversion.")
+
+    neighbors = [nbr for nbr in atom.GetNeighbors() if nbr.GetIdx() < len(source_atoms)]
+    if not neighbors:
+        raise RuntimeError(f"Could not map fallback hydrogen {atom_index} to a source residue.")
+
+    anchor = source_atoms[neighbors[0].GetIdx()]
+    key = (anchor["chain"], anchor["resseq"], anchor["resname"], anchor["name"])
+    hydrogen_counts[key] = hydrogen_counts.get(key, 0) + 1
+    suffix = hydrogen_counts[key]
+    anchor_name = anchor["name"].strip() or "X"
+    hydrogen_name = f"H{anchor_name[:2]}{suffix}"[:4]
+    return {
+        "serial": atom_index + 1,
+        "name": hydrogen_name,
+        "resname": anchor["resname"],
+        "chain": anchor["chain"],
+        "resseq": anchor["resseq"],
+    }
+
+
+def _iter_pdbqt_atoms(pdbqt_path: str):
+    with open(pdbqt_path, encoding="utf-8") as handle:
+        for line in handle:
+            if not line.startswith(("ATOM", "HETATM")):
+                continue
+            try:
+                yield {
+                    "name": line[12:16].strip(),
+                    "resname": line[17:20].strip(),
+                    "chain": line[21].strip(),
+                    "resseq": int(line[22:26].strip()),
+                }
+            except Exception:
+                parts = line.split()
+                if len(parts) < 6:
+                    continue
+                yield {
+                    "name": parts[2],
+                    "resname": parts[3],
+                    "chain": parts[4] if len(parts[4]) == 1 else "",
+                    "resseq": int(parts[5]) if parts[5].lstrip("-").isdigit() else 0,
+                }
+
+
+def _validate_receptor_pdbqt(pdbqt_path: str) -> None:
+    residue_ids = set()
+    atom_count = 0
+    for atom in _iter_pdbqt_atoms(pdbqt_path):
+        atom_count += 1
+        residue_ids.add((atom["resname"], atom["chain"], atom["resseq"]))
+
+    if atom_count == 0:
+        raise RuntimeError(f"Prepared receptor has no ATOM records: {pdbqt_path}")
+    if atom_count >= 100 and len(residue_ids) < 10:
+        raise RuntimeError(
+            f"Prepared receptor appears to have collapsed residue metadata "
+            f"({len(residue_ids)} unique residues across {atom_count} atoms)."
+        )
 
 
 # ---------------------------------------------------------------------------
