@@ -96,6 +96,8 @@ def main():
             "target_name": target_context["target_name"],
             "config_path": target_context["config_path"],
             "receptor_path": target_context["receptor_path"],
+            "structure_path": target_context.get("structure_path"),
+            "reactive_site": target_context.get("reactive_site"),
             "center": target_context["center"],
             "box_size": target_context["box_size"],
             "exhaustiveness": target_context["exhaustiveness"],

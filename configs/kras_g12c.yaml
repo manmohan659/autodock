@@ -10,6 +10,10 @@ target:
   chain: "A"
   description: "KRAS G12C oncogene -- mutant GTPase driving ~13% of NSCLC"
   mechanism: "covalent"  # Sotorasib/adagrasib form covalent bond with Cys12
+  reactive_site:
+    residue_name: "CYS"
+    residue_number: 12
+    atom_name: "SG"
 
 binding_site:
   # Center coordinates: geometric centroid of ligand MOV (sotorasib) in 6OIM

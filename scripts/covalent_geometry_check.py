@@ -25,7 +25,9 @@ def main():
     parser.add_argument("--poses", default=None, help="Path to poses.json from redock_and_save_poses.py")
     parser.add_argument("--max-sg-distance", type=float, default=4.0)
     parser.add_argument("--min-approach-angle", type=float, default=90.0)
-    parser.add_argument("--residue-number", type=int, default=12)
+    parser.add_argument("--residue-name", default=None)
+    parser.add_argument("--residue-number", type=int, default=None)
+    parser.add_argument("--atom-name", default=None)
     args = parser.parse_args()
 
     poses_path = args.poses
@@ -40,7 +42,9 @@ def main():
         redock_payload,
         max_distance=args.max_sg_distance,
         min_angle=args.min_approach_angle,
+        residue_name=args.residue_name,
         residue_number=args.residue_number,
+        atom_name=args.atom_name,
     )
 
     output_dir = stage_dir(args.output_root, run_id, "covalent")
@@ -56,7 +60,9 @@ def main():
             "poses_source": poses_path,
             "max_sg_distance": args.max_sg_distance,
             "min_approach_angle": args.min_approach_angle,
-            "residue_number": args.residue_number,
+            "residue_name": stage_payload["thresholds"]["residue_name"],
+            "residue_number": stage_payload["thresholds"]["residue_number"],
+            "atom_name": stage_payload["thresholds"]["atom_name"],
         },
         extra_artifacts=[("poses_source_json", poses_path), ("covalent_geometry_json", result_path)],
     )

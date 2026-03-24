@@ -144,11 +144,16 @@ def load_target_context(config_path: str | os.PathLike) -> dict:
             f"Prepared receptor not found for {resolved}. Run `python src/prepare.py --config {resolved}` first."
         )
     bs = config["binding_site"]
+    structure_path = (PROJECT_ROOT / "data" / "receptor" / f"{pdb_id}_clean.pdb").resolve()
+    if not structure_path.exists():
+        structure_path = (PROJECT_ROOT / "data" / "receptor" / f"{pdb_id}.pdb").resolve()
     return {
         "target_name": config["target"]["name"],
         "pdb_id": config["target"]["pdb_id"],
         "config_path": str(resolved),
         "receptor_path": str(receptor_path),
+        "structure_path": str(structure_path) if structure_path.exists() else None,
+        "reactive_site": config["target"].get("reactive_site"),
         "center": (bs["center_x"], bs["center_y"], bs["center_z"]),
         "box_size": (bs["size_x"], bs["size_y"], bs["size_z"]),
         "exhaustiveness": config.get("docking", {}).get("exhaustiveness", 32),
@@ -439,16 +444,41 @@ def parse_pdbqt_atoms(path: str | os.PathLike) -> list[dict]:
     return atoms
 
 
+def parse_pdb_atoms(path: str | os.PathLike) -> list[dict]:
+    atoms = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if not line.startswith(("ATOM", "HETATM")):
+            continue
+        atoms.append(
+            {
+                "serial": int(line[6:11].strip()),
+                "name": line[12:16].strip(),
+                "resname": line[17:20].strip(),
+                "chain": line[21].strip(),
+                "resseq": int(line[22:26].strip()),
+                "x": _parse_float(line[30:38]),
+                "y": _parse_float(line[38:46]),
+                "z": _parse_float(line[46:54]),
+            }
+        )
+    return atoms
+
+
 def residue_atom_coordinate(
     receptor_pdbqt: str | os.PathLike,
     *,
     residue_name: str = "CYS",
     residue_number: int = 12,
     atom_name: str = "SG",
+    fallback_structure_path: str | os.PathLike | None = None,
 ) -> tuple[float, float, float]:
     for atom in parse_pdbqt_atoms(receptor_pdbqt):
         if atom["resname"] == residue_name and atom["resseq"] == residue_number and atom["name"] == atom_name:
             return (atom["x"], atom["y"], atom["z"])
+    if fallback_structure_path is not None and Path(fallback_structure_path).exists():
+        for atom in parse_pdb_atoms(fallback_structure_path):
+            if atom["resname"] == residue_name and atom["resseq"] == residue_number and atom["name"] == atom_name:
+                return (atom["x"], atom["y"], atom["z"])
     raise ValueError(
         f"Could not find {residue_name}{residue_number}:{atom_name} in receptor {receptor_pdbqt}"
     )
@@ -480,6 +510,7 @@ def _angle(a: tuple[float, float, float], b: tuple[float, float, float], c: tupl
 def compute_covalent_geometry_metrics(
     *,
     receptor_pdbqt: str | os.PathLike,
+    receptor_structure_path: str | os.PathLike | None = None,
     pose_pdbqt: str | os.PathLike,
     attack_serial: int,
     reference_serial: int | None,
@@ -492,6 +523,7 @@ def compute_covalent_geometry_metrics(
         residue_name=residue_name,
         residue_number=residue_number,
         atom_name=atom_name,
+        fallback_structure_path=receptor_structure_path,
     )
     attack = atom_coordinate(pose_pdbqt, attack_serial)
     result = {
@@ -512,10 +544,18 @@ def build_covalent_geometry_payload(
     *,
     max_distance: float = 4.0,
     min_angle: float = 90.0,
-    residue_number: int = 12,
+    residue_name: str | None = None,
+    residue_number: int | None = None,
+    atom_name: str | None = None,
 ) -> dict:
     run = redock_payload["run"]
     target = redock_payload["target"]
+    reactive_site = target.get("reactive_site") or {}
+    resolved_residue_name = residue_name or reactive_site.get("residue_name", "CYS")
+    resolved_residue_number = int(
+        residue_number if residue_number is not None else reactive_site.get("residue_number", 12)
+    )
+    resolved_atom_name = atom_name or reactive_site.get("atom_name", "SG")
     results = []
     for item in redock_payload["results"]:
         entry = {
@@ -537,10 +577,13 @@ def build_covalent_geometry_payload(
         try:
             metrics = compute_covalent_geometry_metrics(
                 receptor_pdbqt=target["receptor_path"],
+                receptor_structure_path=target.get("structure_path"),
                 pose_pdbqt=item["pose_path"],
                 attack_serial=reactive["attack_atom_serial_guess"],
                 reference_serial=reactive.get("reference_atom_serial_guess"),
-                residue_number=residue_number,
+                residue_name=resolved_residue_name,
+                residue_number=resolved_residue_number,
+                atom_name=resolved_atom_name,
             )
             entry.update(metrics)
             entry["passes_distance"] = metrics["sg_distance"] <= max_distance
@@ -560,9 +603,9 @@ def build_covalent_geometry_payload(
         "thresholds": {
             "max_sg_distance": max_distance,
             "min_approach_angle_degrees": min_angle,
-            "residue_number": residue_number,
-            "residue_name": "CYS",
-            "atom_name": "SG",
+            "residue_number": resolved_residue_number,
+            "residue_name": resolved_residue_name,
+            "atom_name": resolved_atom_name,
         },
         "results": results,
     }
@@ -662,4 +705,3 @@ def persist_redocked_pose(
         result["engine"] = "vina"
         result["error"] = str(exc)
         return result
-
