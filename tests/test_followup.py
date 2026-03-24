@@ -193,6 +193,41 @@ class FollowupTests(unittest.TestCase):
         self.assertAlmostEqual(metrics["sg_distance"], 3.0)
         self.assertAlmostEqual(metrics["approach_angle_degrees"], 180.0)
 
+    def test_compute_covalent_geometry_metrics_can_fallback_to_clean_structure(self):
+        receptor = self.root / "receptor_bad_labels.pdbqt"
+        structure = self.root / "receptor_clean.pdb"
+        pose = self.root / "pose_check_fallback.pdbqt"
+        receptor.write_text(
+            "ATOM      1  S93 LIG A   1       0.000   0.000   0.000  0.00  0.00    0.000 S\nEND\n",
+            encoding="utf-8",
+        )
+        structure.write_text(
+            "ATOM     93  SG  CYS A  12       0.000   0.000   0.000  1.00 26.89          S\nEND\n",
+            encoding="utf-8",
+        )
+        pose.write_text(
+            "\n".join(
+                [
+                    "ATOM      1  C1  LIG A   1       3.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "ATOM      2  C2  LIG A   1       4.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "END",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        metrics = compute_covalent_geometry_metrics(
+            receptor_pdbqt=str(receptor),
+            receptor_structure_path=str(structure),
+            pose_pdbqt=str(pose),
+            attack_serial=1,
+            reference_serial=2,
+        )
+
+        self.assertAlmostEqual(metrics["sg_distance"], 3.0)
+        self.assertAlmostEqual(metrics["approach_angle_degrees"], 180.0)
+
     def test_build_covalent_geometry_payload_marks_geometry_pass(self):
         receptor = self.root / "receptor_eval.pdbqt"
         pose = self.root / "pose_eval.pdbqt"
@@ -234,6 +269,59 @@ class FollowupTests(unittest.TestCase):
         result = payload["results"][0]
         self.assertEqual(result["status"], "evaluated")
         self.assertTrue(result["passes_geometry"])
+
+    def test_build_covalent_geometry_payload_uses_target_reactive_site(self):
+        receptor = self.root / "receptor_site_eval.pdbqt"
+        pose = self.root / "pose_site_eval.pdbqt"
+        receptor.write_text(
+            "\n".join(
+                [
+                    "ATOM      1  SG  CYS A  13       0.000   0.000   0.000  0.00  0.00    0.000 S",
+                    "ATOM      2  SG  CYS A  12      20.000   0.000   0.000  0.00  0.00    0.000 S",
+                    "END",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        pose.write_text(
+            "\n".join(
+                [
+                    "ATOM      1  C1  LIG A   1       3.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "ATOM      2  C2  LIG A   1       4.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "END",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        payload = build_covalent_geometry_payload(
+            {
+                "run": {"run_id": "test-run"},
+                "target": {
+                    "receptor_path": str(receptor),
+                    "reactive_site": {"residue_name": "CYS", "residue_number": 13, "atom_name": "SG"},
+                },
+                "results": [
+                    {
+                        "rank": 1,
+                        "candidate_slug": "rank_001_x",
+                        "smiles": "C=CC(=O)N",
+                        "status": "redocked",
+                        "pose_path": str(pose),
+                        "reactive_geometry": {"attack_atom_serial_guess": 1, "reference_atom_serial_guess": 2},
+                    }
+                ],
+            },
+            max_distance=4.0,
+            min_angle=120.0,
+        )
+
+        result = payload["results"][0]
+        self.assertEqual(result["status"], "evaluated")
+        self.assertAlmostEqual(result["sg_distance"], 3.0)
+        self.assertEqual(payload["thresholds"]["residue_number"], 13)
 
 
 if __name__ == "__main__":
