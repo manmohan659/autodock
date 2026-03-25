@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -18,13 +19,24 @@ from typing import Callable
 import yaml
 
 from ledger import connect, load_run_record, resolve_run_id
+from pose_metrics import (
+    atom_coordinate as shared_atom_coordinate,
+    atom_record as shared_atom_record,
+    compute_covalent_geometry_metrics as shared_compute_covalent_geometry_metrics,
+    compute_reference_pose_metrics as shared_compute_reference_pose_metrics,
+    materialize_pose_records as shared_materialize_pose_records,
+    parse_pdb_atoms as shared_parse_pdb_atoms,
+    parse_pdbqt_atoms as shared_parse_pdbqt_atoms,
+    residue_atom_coordinate as shared_residue_atom_coordinate,
+)
 from provenance import canonical_json, normalize_path, refresh_snapshot_manifest, utc_now_iso
 from score import (
     DOCK_SCORE_FLOOR,
     _parse_pdbqt_score,
-    _smiles_to_pdbqt,
     compute_properties,
     compute_warhead_score,
+    dock_prepared_ligand,
+    prepare_ligand_for_docking,
     predict_herg_toxicity,
     score_molecule,
 )
@@ -89,6 +101,10 @@ def stage_redock_path(output_root: str | os.PathLike, run_id: str) -> Path:
     return stage_payload_path(output_root, run_id, "poses", "poses.json")
 
 
+def stage_reference_path(output_root: str | os.PathLike, run_id: str) -> Path:
+    return stage_payload_path(output_root, run_id, "reference_pose", "reference_pose.json")
+
+
 def stage_snapshot(
     *,
     db_path: str,
@@ -147,16 +163,20 @@ def load_target_context(config_path: str | os.PathLike) -> dict:
     structure_path = (PROJECT_ROOT / "data" / "receptor" / f"{pdb_id}_clean.pdb").resolve()
     if not structure_path.exists():
         structure_path = (PROJECT_ROOT / "data" / "receptor" / f"{pdb_id}.pdb").resolve()
+    source_pdb_path = (PROJECT_ROOT / "data" / "receptor" / f"{pdb_id}.pdb").resolve()
     return {
         "target_name": config["target"]["name"],
         "pdb_id": config["target"]["pdb_id"],
         "config_path": str(resolved),
         "receptor_path": str(receptor_path),
         "structure_path": str(structure_path) if structure_path.exists() else None,
+        "source_pdb_path": str(source_pdb_path) if source_pdb_path.exists() else None,
         "reactive_site": config["target"].get("reactive_site"),
+        "reference_ligand_resname": config["target"].get("reference_ligand_resname"),
         "center": (bs["center_x"], bs["center_y"], bs["center_z"]),
         "box_size": (bs["size_x"], bs["size_y"], bs["size_z"]),
         "exhaustiveness": config.get("docking", {}).get("exhaustiveness", 32),
+        "num_modes": int(config.get("docking", {}).get("num_modes", 1)),
         "config": config,
     }
 
@@ -271,13 +291,29 @@ def _selectivity_result(
     random_seed: int,
     scorer: Callable[..., dict | None] = score_molecule,
 ) -> dict:
+    scoring_cfg = target.get("config", {}).get("scoring", {})
+    scorer_kwargs = {
+        "exhaustiveness": target["exhaustiveness"],
+        "random_seed": random_seed,
+        "num_modes": target.get("num_modes", 1),
+        "scoring_version": scoring_cfg.get("version", "legacy_v1"),
+        "reactive_site": target.get("reactive_site"),
+        "receptor_structure_path": target.get("structure_path") or target.get("source_pdb_path"),
+        "reference_ligand_resname": target.get("reference_ligand_resname"),
+        "orientation_params": scoring_cfg.get("orientation"),
+        "reference_pose_params": scoring_cfg.get("reference_pose"),
+    }
+    signature = inspect.signature(scorer)
+    accepts_kwargs = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in signature.parameters.values())
+    if not accepts_kwargs:
+        scorer_kwargs = {key: value for key, value in scorer_kwargs.items() if key in signature.parameters}
+
     scored = scorer(
         smiles,
         target["receptor_path"],
         target["center"],
         target["box_size"],
-        exhaustiveness=target["exhaustiveness"],
-        random_seed=random_seed,
+        **scorer_kwargs,
     )
     if scored is None:
         return {
@@ -491,6 +527,255 @@ def atom_coordinate(pdbqt_path: str | os.PathLike, serial: int) -> tuple[float, 
     raise ValueError(f"Could not find atom serial {serial} in {pdbqt_path}")
 
 
+def atom_record(pdbqt_path: str | os.PathLike, serial: int) -> dict | None:
+    for atom in parse_pdbqt_atoms(pdbqt_path):
+        if atom["serial"] == serial:
+            return atom
+    return None
+
+
+def _is_hydrogen_atom_name(name: str) -> bool:
+    label = (name or "").strip().upper()
+    if not label:
+        return False
+    return label.startswith("H") or (label[0].isdigit() and len(label) > 1 and label[1] == "H")
+
+
+def _finalize_pose_segment(segment_lines: list[str]) -> list[str]:
+    cleaned = [line for line in segment_lines if line is not None]
+    if not cleaned:
+        return []
+    if cleaned[-1].strip() not in ("END", "ENDMDL"):
+        cleaned.append("END")
+    return cleaned
+
+
+def _split_pose_segments(lines: list[str]) -> list[list[str]]:
+    if not lines:
+        return []
+
+    if any(line.startswith("MODEL") for line in lines):
+        segments = []
+        current = []
+        for line in lines:
+            if line.startswith("MODEL"):
+                if current:
+                    finalized = _finalize_pose_segment(current)
+                    if finalized:
+                        segments.append(finalized)
+                current = [line]
+                continue
+            if current:
+                current.append(line)
+                if line.startswith("ENDMDL"):
+                    finalized = _finalize_pose_segment(current)
+                    if finalized:
+                        segments.append(finalized)
+                    current = []
+        if current:
+            finalized = _finalize_pose_segment(current)
+            if finalized:
+                segments.append(finalized)
+        return segments
+
+    remark_count = sum(1 for line in lines if line.startswith("REMARK VINA RESULT:"))
+    if remark_count > 1:
+        segments = []
+        current = []
+        for line in lines:
+            if line.startswith("REMARK VINA RESULT:") and current and any(
+                item.startswith(("ATOM", "HETATM")) for item in current
+            ):
+                finalized = _finalize_pose_segment(current)
+                if finalized:
+                    segments.append(finalized)
+                current = [line]
+            else:
+                current.append(line)
+        if current:
+            finalized = _finalize_pose_segment(current)
+            if finalized:
+                segments.append(finalized)
+        return segments
+
+    return [_finalize_pose_segment(lines)]
+
+
+def materialize_pose_records(
+    bundle_path: str | os.PathLike,
+    output_dir: str | os.PathLike,
+    *,
+    prefix: str = "pose",
+) -> list[dict]:
+    bundle = Path(bundle_path)
+    output_root = Path(output_dir)
+    output_root.mkdir(parents=True, exist_ok=True)
+    segments = _split_pose_segments(bundle.read_text(encoding="utf-8").splitlines())
+    records = []
+    for pose_rank, segment in enumerate(segments, 1):
+        pose_path = output_root / f"{prefix}_{pose_rank:02d}.pdbqt"
+        pose_path.write_text("\n".join(segment) + "\n", encoding="utf-8")
+        records.append(
+            {
+                "pose_rank": pose_rank,
+                "pose_path": str(pose_path.resolve()),
+                "docking_score": _parse_pdbqt_score(str(pose_path)),
+            }
+        )
+    return records
+
+
+def pose_records_from_item(item: dict) -> list[dict]:
+    pose_records = item.get("pose_records")
+    if pose_records:
+        return pose_records
+    if item.get("pose_path"):
+        return [
+            {
+                "pose_rank": 1,
+                "pose_path": item["pose_path"],
+                "docking_score": item.get("docking_score"),
+            }
+        ]
+    return []
+
+
+def build_pose_mapping_audit(
+    ligand_input_path: str | os.PathLike,
+    pose_records: list[dict],
+    reactive_geometry: dict | None,
+) -> dict | None:
+    if reactive_geometry is None:
+        return None
+
+    attack_serial = reactive_geometry.get("attack_atom_serial") or reactive_geometry.get("attack_atom_serial_guess")
+    reference_serial = reactive_geometry.get("reference_atom_serial") or reactive_geometry.get("reference_atom_serial_guess")
+    ligand_path = Path(ligand_input_path) if ligand_input_path is not None else None
+    input_attack = None
+    input_reference = None
+    if ligand_path is not None and ligand_path.exists():
+        input_attack = attack_serial and atom_record(ligand_path, attack_serial)
+        input_reference = reference_serial and atom_record(ligand_path, reference_serial)
+    pose_checks = []
+    for pose in pose_records:
+        pose_path = pose.get("pose_path")
+        if not pose_path or not Path(pose_path).exists():
+            continue
+        pose_attack = attack_serial and atom_record(pose_path, attack_serial)
+        pose_reference = reference_serial and atom_record(pose_path, reference_serial)
+        pose_checks.append(
+            {
+                "pose_rank": pose.get("pose_rank"),
+                "pose_path": pose_path,
+                "docking_score": pose.get("docking_score"),
+                "attack_serial_present": pose_attack is not None,
+                "attack_atom_name": pose_attack and pose_attack.get("name"),
+                "reference_serial_present": pose_reference is not None if reference_serial is not None else None,
+                "reference_atom_name": pose_reference and pose_reference.get("name"),
+            }
+        )
+
+    return {
+        "mapping_assumption": reactive_geometry.get("mapping_assumption"),
+        "attack_atom_serial_guess": attack_serial,
+        "reference_atom_serial_guess": reference_serial,
+        "ligand_input_path": str(ligand_path.resolve()) if ligand_path and ligand_path.exists() else ligand_input_path,
+        "ligand_input_present": bool(ligand_path and ligand_path.exists()),
+        "input_attack_atom_name": input_attack and input_attack.get("name"),
+        "input_reference_atom_name": input_reference and input_reference.get("name"),
+        "input_attack_atom_present": input_attack is not None,
+        "input_reference_atom_present": input_reference is not None if reference_serial is not None else None,
+        "pose_checks": pose_checks,
+    }
+
+
+def load_reference_ligand_context(
+    pdb_path: str | os.PathLike,
+    *,
+    residue_name: str | None = None,
+) -> dict | None:
+    residues: dict[tuple[str, str, int], list[dict]] = {}
+    for line in Path(pdb_path).read_text(encoding="utf-8").splitlines():
+        if not line.startswith("HETATM"):
+            continue
+        resname = line[17:20].strip()
+        if resname in {"HOH", "WAT"}:
+            continue
+        chain = line[21].strip()
+        resseq = int(line[22:26].strip())
+        key = (resname, chain, resseq)
+        residues.setdefault(key, []).append(
+            {
+                "serial": int(line[6:11].strip()),
+                "name": line[12:16].strip(),
+                "x": _parse_float(line[30:38]),
+                "y": _parse_float(line[38:46]),
+                "z": _parse_float(line[46:54]),
+            }
+        )
+
+    if not residues:
+        return None
+
+    if residue_name:
+        matching = [(key, atoms) for key, atoms in residues.items() if key[0] == residue_name]
+        if not matching:
+            raise ValueError(f"Could not find reference ligand residue {residue_name} in {pdb_path}")
+        key, atoms = max(matching, key=lambda item: len(item[1]))
+        selection = "configured_residue_name"
+    else:
+        key, atoms = max(residues.items(), key=lambda item: len(item[1]))
+        selection = "largest_non_water_hetatm_residue"
+
+    return {
+        "residue_name": key[0],
+        "chain": key[1],
+        "residue_number": key[2],
+        "atom_count": len(atoms),
+        "selection_method": selection,
+        "atoms": atoms,
+    }
+
+
+def _centroid(points: list[tuple[float, float, float]]) -> tuple[float, float, float]:
+    if not points:
+        raise ValueError("Cannot compute centroid of empty point set.")
+    count = float(len(points))
+    return (
+        sum(point[0] for point in points) / count,
+        sum(point[1] for point in points) / count,
+        sum(point[2] for point in points) / count,
+    )
+
+
+def compute_reference_pose_metrics(
+    reference_atoms: list[dict],
+    pose_pdbqt: str | os.PathLike,
+) -> dict:
+    pose_atoms = [atom for atom in parse_pdbqt_atoms(pose_pdbqt) if not _is_hydrogen_atom_name(atom.get("name", ""))]
+    if not pose_atoms:
+        raise ValueError(f"No heavy atoms found in pose {pose_pdbqt}")
+    if not reference_atoms:
+        raise ValueError("Reference ligand atom list is empty.")
+
+    reference_coords = [(atom["x"], atom["y"], atom["z"]) for atom in reference_atoms]
+    pose_coords = [(atom["x"], atom["y"], atom["z"]) for atom in pose_atoms]
+    nearest = []
+    for pose_coord in pose_coords:
+        nearest.append(min(_distance(pose_coord, ref_coord) for ref_coord in reference_coords))
+
+    centroid_distance = _distance(_centroid(pose_coords), _centroid(reference_coords))
+    return {
+        "pose_heavy_atom_count": len(pose_atoms),
+        "reference_atom_count": len(reference_atoms),
+        "centroid_distance": centroid_distance,
+        "mean_nearest_reference_distance": sum(nearest) / len(nearest),
+        "max_nearest_reference_distance": max(nearest),
+        "fraction_atoms_within_2A": sum(1 for value in nearest if value <= 2.0) / len(nearest),
+        "fraction_atoms_within_3A": sum(1 for value in nearest if value <= 3.0) / len(nearest),
+    }
+
+
 def _distance(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
     return math.sqrt(sum((left - right) ** 2 for left, right in zip(a, b)))
 
@@ -539,6 +824,17 @@ def compute_covalent_geometry_metrics(
     return result
 
 
+# Follow-up must use the same pose parsing and geometry math as runtime scoring.
+parse_pdbqt_atoms = shared_parse_pdbqt_atoms
+parse_pdb_atoms = shared_parse_pdb_atoms
+residue_atom_coordinate = shared_residue_atom_coordinate
+atom_coordinate = shared_atom_coordinate
+atom_record = shared_atom_record
+materialize_pose_records = shared_materialize_pose_records
+compute_reference_pose_metrics = shared_compute_reference_pose_metrics
+compute_covalent_geometry_metrics = shared_compute_covalent_geometry_metrics
+
+
 def build_covalent_geometry_payload(
     redock_payload: dict,
     *,
@@ -575,21 +871,61 @@ def build_covalent_geometry_payload(
             results.append(entry)
             continue
         try:
-            metrics = compute_covalent_geometry_metrics(
-                receptor_pdbqt=target["receptor_path"],
-                receptor_structure_path=target.get("structure_path"),
-                pose_pdbqt=item["pose_path"],
-                attack_serial=reactive["attack_atom_serial_guess"],
-                reference_serial=reactive.get("reference_atom_serial_guess"),
-                residue_name=resolved_residue_name,
-                residue_number=resolved_residue_number,
-                atom_name=resolved_atom_name,
-            )
-            entry.update(metrics)
-            entry["passes_distance"] = metrics["sg_distance"] <= max_distance
-            angle = metrics.get("approach_angle_degrees")
-            entry["passes_angle"] = angle is not None and angle >= min_angle
-            entry["passes_geometry"] = bool(entry["passes_distance"] and entry["passes_angle"])
+            pose_metrics = []
+            for pose_record in pose_records_from_item(item):
+                metrics = compute_covalent_geometry_metrics(
+                    receptor_pdbqt=target["receptor_path"],
+                    receptor_structure_path=target.get("structure_path"),
+                    pose_pdbqt=pose_record["pose_path"],
+                    attack_serial=reactive.get("attack_atom_serial") or reactive["attack_atom_serial_guess"],
+                    reference_serial=reactive.get("reference_atom_serial") or reactive.get("reference_atom_serial_guess"),
+                    residue_name=resolved_residue_name,
+                    residue_number=resolved_residue_number,
+                    atom_name=resolved_atom_name,
+                )
+                angle = metrics.get("approach_angle_degrees")
+                pose_metrics.append(
+                    {
+                        "pose_rank": pose_record.get("pose_rank"),
+                        "pose_path": pose_record.get("pose_path"),
+                        "docking_score": pose_record.get("docking_score"),
+                        **metrics,
+                        "passes_distance": metrics["sg_distance"] <= max_distance,
+                        "passes_angle": angle is not None and angle >= min_angle,
+                    }
+                )
+            for pose_metric in pose_metrics:
+                pose_metric["passes_geometry"] = bool(
+                    pose_metric["passes_distance"] and pose_metric["passes_angle"]
+                )
+
+            passing = [pose for pose in pose_metrics if pose["passes_geometry"]]
+            if passing:
+                best_pose = min(
+                    passing,
+                    key=lambda pose: (
+                        pose.get("docking_score") is None,
+                        pose.get("docking_score") if pose.get("docking_score") is not None else float("inf"),
+                    ),
+                )
+                entry.update(best_pose)
+                entry["passes_geometry"] = True
+                entry["geometry_pass_pose_count"] = len(passing)
+                entry["geometry_selection"] = "best_docking_among_geometry_passes"
+            elif pose_metrics:
+                closest_pose = min(pose_metrics, key=lambda pose: pose["sg_distance"])
+                entry.update(closest_pose)
+                entry["passes_geometry"] = False
+                entry["geometry_pass_pose_count"] = 0
+                entry["geometry_selection"] = "closest_pose_by_sg_distance"
+            else:
+                entry["passes_geometry"] = False
+                entry["geometry_pass_pose_count"] = 0
+                entry["geometry_selection"] = "no_pose_records"
+
+            entry["pose_evaluations"] = pose_metrics
+            entry["evaluated_pose_count"] = len(pose_metrics)
+            entry["mapping_audit"] = item.get("mapping_audit")
             entry["status"] = "evaluated"
         except Exception as exc:
             entry["status"] = "geometry_failed"
@@ -611,6 +947,84 @@ def build_covalent_geometry_payload(
     }
 
 
+def build_reference_pose_payload(redock_payload: dict) -> dict:
+    run = redock_payload["run"]
+    target = redock_payload["target"]
+    source_pdb_path = target.get("source_pdb_path")
+    if not source_pdb_path:
+        raise ValueError("Target payload is missing source_pdb_path for reference-pose analysis.")
+
+    reference_context = load_reference_ligand_context(
+        source_pdb_path,
+        residue_name=target.get("reference_ligand_resname"),
+    )
+    if reference_context is None:
+        raise ValueError(f"No non-water HETATM reference ligand found in {source_pdb_path}")
+
+    results = []
+    for item in redock_payload["results"]:
+        entry = {
+            "rank": item.get("rank"),
+            "smiles": item.get("smiles"),
+            "candidate_slug": item.get("candidate_slug"),
+            "status": item.get("status"),
+            "warhead_type": item.get("warhead_type"),
+        }
+        if item.get("status") != "redocked":
+            results.append(entry)
+            continue
+
+        pose_metrics = []
+        try:
+            for pose_record in pose_records_from_item(item):
+                metrics = compute_reference_pose_metrics(
+                    reference_context["atoms"],
+                    pose_record["pose_path"],
+                )
+                pose_metrics.append(
+                    {
+                        "pose_rank": pose_record.get("pose_rank"),
+                        "pose_path": pose_record.get("pose_path"),
+                        "docking_score": pose_record.get("docking_score"),
+                        **metrics,
+                    }
+                )
+            if pose_metrics:
+                best_pose = min(
+                    pose_metrics,
+                    key=lambda pose: (
+                        pose["mean_nearest_reference_distance"],
+                        pose["centroid_distance"],
+                    ),
+                )
+                entry.update(best_pose)
+                entry["evaluated_pose_count"] = len(pose_metrics)
+                entry["reference_selection"] = "minimum_mean_nearest_reference_distance"
+                entry["pose_evaluations"] = pose_metrics
+                entry["status"] = "evaluated"
+            else:
+                entry["status"] = "missing_pose_records"
+        except Exception as exc:
+            entry["status"] = "reference_failed"
+            entry["error"] = str(exc)
+        results.append(entry)
+
+    return {
+        "generated_at": utc_now_iso(),
+        "run": run,
+        "target": target,
+        "reference_ligand": {
+            "source_pdb_path": source_pdb_path,
+            "residue_name": reference_context["residue_name"],
+            "chain": reference_context["chain"],
+            "residue_number": reference_context["residue_number"],
+            "atom_count": reference_context["atom_count"],
+            "selection_method": reference_context["selection_method"],
+        },
+        "results": results,
+    }
+
+
 def persist_redocked_pose(
     *,
     smiles: str,
@@ -621,87 +1035,57 @@ def persist_redocked_pose(
     candidate_root = Path(candidate_dir).expanduser().resolve()
     candidate_root.mkdir(parents=True, exist_ok=True)
     ligand_input_path = candidate_root / "ligand_input.pdbqt"
-    pose_path = candidate_root / "docked_pose.pdbqt"
+    pose_bundle_path = candidate_root / "docked_poses.pdbqt"
+    pose_dir = candidate_root / "poses"
     stdout_path = candidate_root / "dock_stdout.txt"
     stderr_path = candidate_root / "dock_stderr.txt"
+    num_modes = max(1, int(target_context.get("num_modes", 1)))
 
     result = {
         "status": "dock_failed",
         "ligand_input_path": str(ligand_input_path),
-        "pose_path": str(pose_path),
+        "pose_path": None,
+        "pose_bundle_path": str(pose_bundle_path),
+        "pose_records": [],
         "engine": "unavailable",
         "random_seed": int(random_seed),
+        "num_modes_requested": num_modes,
+        "reactive_geometry": None,
+        "mapping_status": None,
     }
 
-    if not _smiles_to_pdbqt(smiles, str(ligand_input_path), random_seed=random_seed):
+    prepared = prepare_ligand_for_docking(smiles, str(ligand_input_path), random_seed=random_seed)
+    if prepared is None:
         result["status"] = "prep_failed"
         return result
 
-    if shutil.which("unidock"):
-        cmd = [
-            "unidock",
-            "--receptor",
-            target_context["receptor_path"],
-            "--ligand",
-            str(ligand_input_path),
-            "--center_x",
-            str(target_context["center"][0]),
-            "--center_y",
-            str(target_context["center"][1]),
-            "--center_z",
-            str(target_context["center"][2]),
-            "--size_x",
-            str(target_context["box_size"][0]),
-            "--size_y",
-            str(target_context["box_size"][1]),
-            "--size_z",
-            str(target_context["box_size"][2]),
-            "--exhaustiveness",
-            str(target_context["exhaustiveness"]),
-            "--num_modes",
-            "1",
-            "--out",
-            str(pose_path),
-        ]
-        completed = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        stdout_path.write_text(completed.stdout or "", encoding="utf-8")
-        stderr_path.write_text(completed.stderr or "", encoding="utf-8")
-        result["engine"] = "unidock"
-        result["returncode"] = completed.returncode
-        if pose_path.exists():
-            score = _parse_pdbqt_score(str(pose_path))
-            if score is not None:
-                result["status"] = "redocked"
-                result["docking_score"] = score
-        return result
+    result["reactive_geometry"] = prepared.get("reactive_geometry")
+    result["mapping_status"] = prepared.get("mapping_status")
 
     try:
-        from vina import Vina
-
-        try:
-            vina = Vina(sf_name="vina", seed=int(random_seed))
-        except TypeError:
-            vina = Vina(sf_name="vina")
-        vina.set_receptor(target_context["receptor_path"])
-        vina.set_ligand_from_file(str(ligand_input_path))
-        vina.compute_vina_maps(center=list(target_context["center"]), box_size=list(target_context["box_size"]))
-        vina.dock(exhaustiveness=target_context["exhaustiveness"], n_poses=1)
-        energies = vina.energies()
-        if energies is not None and len(energies) > 0:
-            score = float(energies[0][0])
-            if score >= DOCK_SCORE_FLOOR:
-                if hasattr(vina, "write_poses"):
-                    vina.write_poses(str(pose_path), n_poses=1, overwrite=True)
-                elif hasattr(vina, "write_pose"):
-                    vina.write_pose(str(pose_path), overwrite=True)
+        docked = dock_prepared_ligand(
+            str(ligand_input_path),
+            target_context["receptor_path"],
+            target_context["center"],
+            target_context["box_size"],
+            exhaustiveness=target_context["exhaustiveness"],
+            random_seed=random_seed,
+            num_modes=num_modes,
+            output_path=str(pose_bundle_path),
+        )
+        result["engine"] = docked.get("engine", "unavailable")
+        result["returncode"] = docked.get("returncode")
+        result["pose_records"] = docked.get("pose_records", [])
+        if docked.get("pose_records"):
+            valid_records = [record for record in docked["pose_records"] if record.get("docking_score") is not None]
+            if valid_records:
+                best_pose = min(valid_records, key=lambda record: record["docking_score"])
                 result["status"] = "redocked"
-                result["docking_score"] = score
-                result["engine"] = "vina"
-                return result
-        result["engine"] = "vina"
+                result["docking_score"] = best_pose["docking_score"]
+                result["pose_path"] = best_pose["pose_path"]
         return result
     except Exception as exc:
         stderr_path.write_text(str(exc), encoding="utf-8")
-        result["engine"] = "vina"
+        result["engine"] = "unavailable"
         result["error"] = str(exc)
         return result

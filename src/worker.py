@@ -46,41 +46,15 @@ def _prepare_one_ligand(args):
     """
     Prepare a single ligand for docking: SMILES -> 3D conformer -> PDBQT string.
     Runs in a worker process to parallelize CPU-bound 3D generation.
-    Returns (index, smiles, pdbqt_string_or_None).
+    Returns (index, smiles, prep_payload_or_None).
     """
     idx, smiles, output_dir, random_seed = args
     try:
-        from rdkit import Chem
-        from rdkit.Chem import AllChem
-        from meeko import MoleculePreparation, PDBQTWriterLegacy
+        from score import prepare_ligand_for_docking
 
-        mol = Chem.MolFromSmiles(smiles)
-        if mol is None:
-            return (idx, smiles, None)
-
-        mol = Chem.AddHs(mol)
-        embed_params = AllChem.ETKDGv3()
-        embed_params.randomSeed = int(random_seed)
-        result = AllChem.EmbedMolecule(mol, embed_params)
-        if result == -1:
-            fallback_params = AllChem.ETKDGv3()
-            fallback_params.randomSeed = int(random_seed)
-            fallback_params.useRandomCoords = True
-            result = AllChem.EmbedMolecule(mol, fallback_params)
-            if result == -1:
-                return (idx, smiles, None)
-        AllChem.MMFFOptimizeMolecule(mol, maxIters=200)
-
-        preparator = MoleculePreparation()
-        mol_setup = preparator.prepare(mol)[0]
-        pdbqt_string, is_ok, _ = PDBQTWriterLegacy.write_string(mol_setup)
-        if is_ok:
-            # Write PDBQT to file for docking
-            pdbqt_path = os.path.join(output_dir, f"mol_{idx:06d}.pdbqt")
-            with open(pdbqt_path, "w") as f:
-                f.write(pdbqt_string)
-            return (idx, smiles, pdbqt_path)
-        return (idx, smiles, None)
+        pdbqt_path = os.path.join(output_dir, f"mol_{idx:06d}.pdbqt")
+        prepared = prepare_ligand_for_docking(smiles, pdbqt_path, random_seed=random_seed)
+        return (idx, smiles, prepared)
     except Exception:
         return (idx, smiles, None)
 
@@ -103,6 +77,17 @@ def _make_event(
     docking_score: float | None = None,
     herg_toxicity: float | None = None,
     warhead_score: float | None = None,
+    selected_pose_rank: int | None = None,
+    pose_count: int | None = None,
+    orientation_score: float | None = None,
+    reference_pose_score: float | None = None,
+    sg_distance: float | None = None,
+    approach_angle_degrees: float | None = None,
+    mapping_status: str | None = None,
+    attack_atom_serial: int | None = None,
+    reference_atom_serial: int | None = None,
+    attack_mapping_distance: float | None = None,
+    reference_mapping_distance: float | None = None,
 ) -> dict:
     props = props or {}
     return {
@@ -122,6 +107,17 @@ def _make_event(
         "mw": props.get("mw"),
         "herg_toxicity": herg_toxicity,
         "warhead_score": warhead_score,
+        "selected_pose_rank": selected_pose_rank,
+        "pose_count": pose_count,
+        "orientation_score": orientation_score,
+        "reference_pose_score": reference_pose_score,
+        "sg_distance": sg_distance,
+        "approach_angle_degrees": approach_angle_degrees,
+        "mapping_status": mapping_status,
+        "attack_atom_serial": attack_atom_serial,
+        "reference_atom_serial": reference_atom_serial,
+        "attack_mapping_distance": attack_mapping_distance,
+        "reference_mapping_distance": reference_mapping_distance,
         "warhead_type": props.get("warhead_type"),
         "has_warhead": props.get("has_warhead"),
         "tpsa": props.get("tpsa"),
@@ -166,15 +162,24 @@ def run_one_cycle(
     import subprocess
 
     from score import (
+        DEFAULT_ORIENTATION_PARAMS,
+        DEFAULT_REFERENCE_POSE_PARAMS,
+        DOCK_SCORE_FLOOR,
         MAX_LIPINSKI_VIOLATIONS,
         MAX_MW,
         MIN_MW,
-        _parse_pdbqt_score,
+        SCORING_VERSION_LEGACY,
+        SCORING_VERSION_POSE_AWARE,
+        W_ORIENTATION,
+        W_REFERENCE_POSE,
         compute_composite_score,
         compute_properties,
         compute_warhead_score,
+        dock_prepared_ligand,
+        evaluate_pose_panel,
         predict_herg_toxicity,
     )
+    from pose_metrics import load_reference_ligand_context, materialize_pose_records
     from search import (initialize_population, evolve_one_generation,
                         selfies_to_smiles, population_diversity,
                         POPULATION_SIZE)
@@ -187,9 +192,37 @@ def run_one_cycle(
     bs = config["binding_site"]
     center = (bs["center_x"], bs["center_y"], bs["center_z"])
     box_size = (bs["size_x"], bs["size_y"], bs["size_z"])
-    exhaustiveness = config.get("docking", {}).get("exhaustiveness", 32)
+    docking_cfg = config.get("docking", {})
+    exhaustiveness = docking_cfg.get("exhaustiveness", 32)
+    num_modes = max(1, int(docking_cfg.get("num_modes", 1)))
     time_budget = config.get("search", {}).get("time_budget_seconds", 300)
     receptor_pdbqt = config.get("_receptor_pdbqt", "")
+    scoring_cfg = config.get("scoring", {})
+    scoring_version = scoring_cfg.get("version", SCORING_VERSION_LEGACY)
+    orientation_cfg = scoring_cfg.get("orientation") or {}
+    reference_pose_cfg = scoring_cfg.get("reference_pose") or {}
+    orientation_params = {**DEFAULT_ORIENTATION_PARAMS, **orientation_cfg}
+    reference_pose_params = {**DEFAULT_REFERENCE_POSE_PARAMS, **reference_pose_cfg}
+    orientation_weight = float(orientation_cfg.get("weight", W_ORIENTATION))
+    reference_pose_weight = float(reference_pose_cfg.get("weight", W_REFERENCE_POSE))
+    reference_context = None
+    if scoring_version == SCORING_VERSION_POSE_AWARE:
+        pdb_id = config["target"]["pdb_id"].lower()
+        source_pdb_path = Path(__file__).resolve().parents[1] / "data" / "receptor" / f"{pdb_id}.pdb"
+        if source_pdb_path.exists():
+            reference_context = load_reference_ligand_context(
+                source_pdb_path,
+                residue_name=config["target"].get("reference_ligand_resname"),
+            )
+    receptor_structure_path = config.get("_receptor_structure_path")
+    if receptor_structure_path is None:
+        pdb_id = config["target"]["pdb_id"].lower()
+        clean_path = Path(__file__).resolve().parents[1] / "data" / "receptor" / f"{pdb_id}_clean.pdb"
+        raw_path = Path(__file__).resolve().parents[1] / "data" / "receptor" / f"{pdb_id}.pdb"
+        if clean_path.exists():
+            receptor_structure_path = str(clean_path)
+        elif raw_path.exists():
+            receptor_structure_path = str(raw_path)
 
     # Use all available CPU cores for ligand preparation
     n_cpu_workers = max(1, multiprocessing.cpu_count() - 1)
@@ -312,23 +345,25 @@ def run_one_cycle(
                 with multiprocessing.Pool(processes=n_cpu_workers) as pool:
                     prepared = pool.map(_prepare_one_ligand, prep_args, chunksize=8)
 
-                # Collect successfully prepared ligands
-                ready_for_dock = []  # (dock_idx, pdbqt_path)
+                # Collect successfully prepared ligands and exact mapping metadata.
+                ready_for_dock = []  # (dock_idx, prepared_payload)
                 prepared_ok = set()
-                for (k, smi, pdbqt_path) in prepared:
-                    if pdbqt_path is not None:
-                        ready_for_dock.append((k, pdbqt_path))
+                prepared_payloads = {}
+                for (k, smi, prepared_payload) in prepared:
+                    if prepared_payload is not None and prepared_payload.get("ligand_input_path"):
+                        ready_for_dock.append((k, prepared_payload))
+                        prepared_payloads[k] = prepared_payload
                         prepared_ok.add(k)
 
                 # --- STAGE 3: GPU docking (send full batch at once) ---
                 # UniDock processes ALL ligands in one GPU kernel launch
                 # This maximizes GPU occupancy -- one big batch, not many small ones
-                docking_scores = {}
+                pose_panels = {}
                 if ready_for_dock and shutil.which("unidock"):
                     list_file = os.path.join(tmpdir, "ligands.txt")
                     with open(list_file, "w") as f:
-                        for (k, path) in ready_for_dock:
-                            f.write(path + "\n")
+                        for (k, prepared_payload) in ready_for_dock:
+                            f.write(prepared_payload["ligand_input_path"] + "\n")
 
                     cmd = [
                         "unidock",
@@ -341,7 +376,7 @@ def run_one_cycle(
                         "--size_y", str(box_size[1]),
                         "--size_z", str(box_size[2]),
                         "--exhaustiveness", str(exhaustiveness),
-                        "--num_modes", "1",
+                        "--num_modes", str(num_modes),
                         "--dir", output_dir,
                     ]
                     try:
@@ -351,34 +386,75 @@ def run_one_cycle(
                         pass
 
                     # Collect GPU results
-                    for (k, pdbqt_path) in ready_for_dock:
-                        basename = os.path.basename(pdbqt_path).replace(".pdbqt", "_out.pdbqt")
+                    for (k, prepared_payload) in ready_for_dock:
+                        ligand_path = prepared_payload["ligand_input_path"]
+                        basename = os.path.basename(ligand_path).replace(".pdbqt", "_out.pdbqt")
                         out_path = os.path.join(output_dir, basename)
+                        pose_records = []
                         if os.path.exists(out_path):
-                            docking_scores[k] = _parse_pdbqt_score(out_path)
+                            pose_records = materialize_pose_records(
+                                out_path,
+                                os.path.join(output_dir, f"mol_{k:06d}_poses"),
+                                score_floor=DOCK_SCORE_FLOOR,
+                            )
+                        pose_panels[k] = evaluate_pose_panel(
+                            pose_records=pose_records,
+                            receptor_pdbqt=receptor_pdbqt,
+                            receptor_structure_path=receptor_structure_path,
+                            reactive_geometry=prepared_payload.get("reactive_geometry"),
+                            reactive_site=config["target"].get("reactive_site"),
+                            reference_context=reference_context,
+                            scoring_version=scoring_version,
+                            orientation_params=orientation_params,
+                            reference_pose_params=reference_pose_params,
+                            orientation_weight=orientation_weight,
+                            reference_pose_weight=reference_pose_weight,
+                        )
                 elif ready_for_dock:
                     # Vina CPU fallback: still benefits from parallel prep above
-                    from score import dock_single
-                    for (k, pdbqt_path) in ready_for_dock:
-                        smi = dock_candidates[k][0]
-                        docking_scores[k] = dock_single(
-                            smi, receptor_pdbqt, center, box_size,
-                            exhaustiveness, gpu_id,
+                    for (k, prepared_payload) in ready_for_dock:
+                        docked = dock_prepared_ligand(
+                            prepared_payload["ligand_input_path"],
+                            receptor_pdbqt,
+                            center,
+                            box_size,
+                            exhaustiveness=exhaustiveness,
                             random_seed=dock_candidates[k][3],
+                            num_modes=num_modes,
+                            output_path=os.path.join(output_dir, f"mol_{k:06d}_out.pdbqt"),
+                        )
+                        pose_panels[k] = evaluate_pose_panel(
+                            pose_records=docked.get("pose_records", []),
+                            receptor_pdbqt=receptor_pdbqt,
+                            receptor_structure_path=receptor_structure_path,
+                            reactive_geometry=prepared_payload.get("reactive_geometry"),
+                            reactive_site=config["target"].get("reactive_site"),
+                            reference_context=reference_context,
+                            scoring_version=scoring_version,
+                            orientation_params=orientation_params,
+                            reference_pose_params=reference_pose_params,
+                            orientation_weight=orientation_weight,
+                            reference_pose_weight=reference_pose_weight,
                         )
 
                 total_docked += len(ready_for_dock)
 
                 # --- STAGE 4: Score and collect results ---
                 for k, (smi, props, pop_idx, event_seed) in enumerate(dock_candidates):
-                    dock_score = docking_scores.get(k, None)
+                    pose_panel = pose_panels.get(k, {})
+                    dock_score = pose_panel.get("docking_score")
                     herg_tox = predict_herg_toxicity(smi)
                     warhead_sc = compute_warhead_score(
                         smi, props.get("has_warhead", False), props.get("warhead_type"))
                     composite = compute_composite_score(
                         dock_score, props["qed"], props["sa_score"],
                         props["lipinski_violations"], herg_tox, props["mw"],
-                        props.get("has_warhead", False), props.get("warhead_type"), smi
+                        props.get("has_warhead", False), props.get("warhead_type"), smi,
+                        scoring_version=scoring_version,
+                        orientation_score=pose_panel.get("orientation_score"),
+                        reference_pose_score=pose_panel.get("reference_pose_score"),
+                        orientation_weight=orientation_weight,
+                        reference_pose_weight=reference_pose_weight,
                     )
                     all_scores[pop_idx] = composite
                     total_scored += 1
@@ -410,6 +486,17 @@ def run_one_cycle(
                             docking_score=dock_score,
                             herg_toxicity=herg_tox,
                             warhead_score=warhead_sc,
+                            selected_pose_rank=pose_panel.get("selected_pose_rank"),
+                            pose_count=pose_panel.get("pose_count"),
+                            orientation_score=pose_panel.get("orientation_score"),
+                            reference_pose_score=pose_panel.get("reference_pose_score"),
+                            sg_distance=pose_panel.get("sg_distance"),
+                            approach_angle_degrees=pose_panel.get("approach_angle_degrees"),
+                            mapping_status=pose_panel.get("mapping_status") or prepared_payloads.get(k, {}).get("mapping_status"),
+                            attack_atom_serial=pose_panel.get("attack_atom_serial"),
+                            reference_atom_serial=pose_panel.get("reference_atom_serial"),
+                            attack_mapping_distance=pose_panel.get("attack_mapping_distance"),
+                            reference_mapping_distance=pose_panel.get("reference_mapping_distance"),
                         )
                     )
 
@@ -495,6 +582,12 @@ def worker_loop(gpu_id: int, db_path: str, config: dict,
     # Set receptor path in config
     pdb_id = config["target"]["pdb_id"].lower()
     config["_receptor_pdbqt"] = os.path.join(RECEPTOR_DIR, f"{pdb_id}.pdbqt")
+    clean_structure = os.path.join(RECEPTOR_DIR, f"{pdb_id}_clean.pdb")
+    raw_structure = os.path.join(RECEPTOR_DIR, f"{pdb_id}.pdb")
+    if os.path.exists(clean_structure):
+        config["_receptor_structure_path"] = clean_structure
+    elif os.path.exists(raw_structure):
+        config["_receptor_structure_path"] = raw_structure
 
     # Load or initialize population
     pop_dir = os.path.join(PROJECT_ROOT, "results", "populations", run_context["run_id"])

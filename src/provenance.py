@@ -8,10 +8,12 @@ import hashlib
 import json
 import os
 import platform
+import site
 import shutil
 import sqlite3
 import subprocess
 import sys
+import sysconfig
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
@@ -74,13 +76,19 @@ def collect_engine_versions() -> dict:
         "sqlite": sqlite3.sqlite_version,
     }
 
-    module_names = ["numpy", "selfies", "rdkit", "meeko", "vina", "yaml", "pandas", "matplotlib"]
-    for module_name in module_names:
-        try:
-            module = __import__(module_name)
-            versions[module_name] = getattr(module, "__version__", "unknown")
-        except Exception:
-            versions[module_name] = None
+    distribution_candidates = {
+        "numpy": ("numpy",),
+        "selfies": ("selfies",),
+        "rdkit": ("rdkit", "rdkit-pypi"),
+        "meeko": ("meeko",),
+        "vina": ("vina",),
+        "yaml": ("PyYAML", "pyyaml"),
+        "pandas": ("pandas",),
+        "matplotlib": ("matplotlib",),
+    }
+
+    for module_name, candidates in distribution_candidates.items():
+        versions[module_name] = _safe_distribution_version(candidates)
 
     unidock_bin = shutil.which("unidock")
     versions["unidock_path"] = unidock_bin
@@ -100,6 +108,68 @@ def collect_engine_versions() -> dict:
         versions["unidock_version"] = None
 
     return versions
+
+
+def _normalized_package_name(value: str) -> str:
+    return "".join(ch for ch in value.lower() if ch.isalnum())
+
+
+def _distribution_search_roots() -> list[Path]:
+    roots: list[Path] = []
+    for root in site.getsitepackages():
+        roots.append(Path(root))
+    user_site = site.getusersitepackages()
+    if user_site:
+        roots.append(Path(user_site))
+    purelib = sysconfig.get_paths().get("purelib")
+    if purelib:
+        roots.append(Path(purelib))
+
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for root in roots:
+        resolved = str(root.expanduser().resolve())
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        deduped.append(Path(resolved))
+    return deduped
+
+
+def _read_distribution_version(metadata_path: Path) -> str | None:
+    try:
+        with metadata_path.open("r", encoding="utf-8", errors="ignore") as handle:
+            for line in handle:
+                if line.startswith("Version: "):
+                    return line.split(":", 1)[1].strip() or None
+    except Exception:
+        return None
+    return None
+
+
+def _safe_distribution_version(candidates: Iterable[str]) -> str | None:
+    normalized_candidates = {_normalized_package_name(item) for item in candidates}
+    for root in _distribution_search_roots():
+        if not root.exists() or not root.is_dir():
+            continue
+        try:
+            children = list(root.iterdir())
+        except Exception:
+            continue
+        for child in children:
+            if not (child.name.endswith(".dist-info") or child.name.endswith(".egg-info")):
+                continue
+            normalized_name = _normalized_package_name(child.name)
+            if not any(candidate in normalized_name for candidate in normalized_candidates):
+                continue
+            metadata_path = child / "METADATA"
+            if not metadata_path.exists():
+                metadata_path = child / "PKG-INFO"
+            if metadata_path.exists():
+                version = _read_distribution_version(metadata_path)
+                if version:
+                    return version
+    return None
 
 
 def git_sha(project_root: str | os.PathLike | None = None) -> str | None:

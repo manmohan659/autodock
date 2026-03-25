@@ -88,6 +88,13 @@ class ReportingTests(unittest.TestCase):
                     "qed": 0.4,
                     "sa_score": 3.0,
                     "mw": 46.0,
+                    "selected_pose_rank": 1,
+                    "pose_count": 3,
+                    "orientation_score": 0.35,
+                    "reference_pose_score": 0.4,
+                    "sg_distance": 4.2,
+                    "approach_angle_degrees": 88.0,
+                    "mapping_status": "exact_coordinate_match",
                 },
                 {
                     "run_id": "test-run",
@@ -102,6 +109,13 @@ class ReportingTests(unittest.TestCase):
                     "qed": 0.7,
                     "sa_score": 2.0,
                     "mw": 46.0,
+                    "selected_pose_rank": 2,
+                    "pose_count": 9,
+                    "orientation_score": 0.91,
+                    "reference_pose_score": 0.78,
+                    "sg_distance": 3.2,
+                    "approach_angle_degrees": 152.0,
+                    "mapping_status": "exact_coordinate_match",
                 },
                 {
                     "run_id": "test-run",
@@ -135,9 +149,15 @@ class ReportingTests(unittest.TestCase):
         self.assertEqual(report["summary"]["total_event_count"], 3)
         self.assertEqual(report["summary"]["total_scored_events"], 3)
         self.assertEqual(report["summary"]["total_docking_events"], 2)
+        self.assertEqual(report["summary"]["orientation_evaluated_count"], 2)
+        self.assertEqual(report["summary"]["geometry_ready_count"], 1)
         self.assertEqual(report["summary"]["best_smiles"], "CCO")
         self.assertEqual(report["summary"]["best_composite_score"], 0.9)
+        self.assertEqual(report["summary"]["best_orientation_score"], 0.91)
         self.assertEqual(report["top_hits"][0]["composite"], 0.9)
+        self.assertEqual(report["top_hits"][0]["selected_pose_rank"], 2)
+        self.assertEqual(report["top_hits"][0]["pose_count"], 9)
+        self.assertEqual(report["top_hits"][0]["mapping_status"], "exact_coordinate_match")
         self.assertEqual(report["summary"]["unique_canonical_smiles"], 2)
         self.assertEqual(validate_report_payload(report), [])
 

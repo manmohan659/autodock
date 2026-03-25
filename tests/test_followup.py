@@ -11,10 +11,14 @@ sys.path.insert(0, str(SRC_ROOT))
 
 from followup import (
     build_covalent_geometry_payload,
+    build_pose_mapping_audit,
+    build_reference_pose_payload,
     build_selectivity_payload,
     compute_covalent_geometry_metrics,
+    compute_reference_pose_metrics,
     export_candidates_from_db,
     infer_reactive_geometry,
+    materialize_pose_records,
 )
 from ledger import init_database, insert_molecule_events, register_run
 from provenance import build_run_record, sha256_file
@@ -322,6 +326,216 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(result["status"], "evaluated")
         self.assertAlmostEqual(result["sg_distance"], 3.0)
         self.assertEqual(payload["thresholds"]["residue_number"], 13)
+
+    def test_materialize_pose_records_splits_multi_pose_bundle(self):
+        bundle = self.root / "bundle.pdbqt"
+        output_dir = self.root / "bundle_poses"
+        bundle.write_text(
+            "\n".join(
+                [
+                    "REMARK VINA RESULT:      -8.5      0.0      0.0",
+                    "ATOM      1  C1  LIG A   1       1.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "ENDMDL",
+                    "REMARK VINA RESULT:      -7.0      0.0      0.0",
+                    "ATOM      1  C1  LIG A   1       2.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "END",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        pose_records = materialize_pose_records(bundle, output_dir)
+
+        self.assertEqual(len(pose_records), 2)
+        self.assertAlmostEqual(pose_records[0]["docking_score"], -8.5)
+        self.assertAlmostEqual(pose_records[1]["docking_score"], -7.0)
+        self.assertTrue(Path(pose_records[0]["pose_path"]).exists())
+        self.assertTrue(Path(pose_records[1]["pose_path"]).exists())
+
+    def test_build_pose_mapping_audit_handles_missing_ligand_input(self):
+        pose = self.root / "pose_mapping.pdbqt"
+        pose.write_text(
+            "\n".join(
+                [
+                    "ATOM      1  C1  LIG A   1       3.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "ATOM      2  C2  LIG A   1       4.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "END",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        audit = build_pose_mapping_audit(
+            self.root / "missing_ligand_input.pdbqt",
+            [{"pose_rank": 1, "pose_path": str(pose), "docking_score": -8.0}],
+            {
+                "attack_atom_serial_guess": 1,
+                "reference_atom_serial_guess": 2,
+                "mapping_assumption": "rdkit_heavy_atom_index_to_pdbqt_serial",
+            },
+        )
+
+        self.assertFalse(audit["ligand_input_present"])
+        self.assertFalse(audit["input_attack_atom_present"])
+        self.assertEqual(len(audit["pose_checks"]), 1)
+        self.assertTrue(audit["pose_checks"][0]["attack_serial_present"])
+
+    def test_build_covalent_geometry_payload_prefers_geometry_passing_pose(self):
+        receptor = self.root / "receptor_multi_pose_eval.pdbqt"
+        close_pose = self.root / "close_pose.pdbqt"
+        far_pose = self.root / "far_pose.pdbqt"
+        receptor.write_text(
+            "ATOM      1  SG  CYS A  12       0.000   0.000   0.000  0.00  0.00    0.000 S\nEND\n",
+            encoding="utf-8",
+        )
+        close_pose.write_text(
+            "\n".join(
+                [
+                    "ATOM      1  C1  LIG A   1       3.100   0.000   0.000  0.00  0.00    0.000 C",
+                    "ATOM      2  C2  LIG A   1       4.100   0.000   0.000  0.00  0.00    0.000 C",
+                    "END",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        far_pose.write_text(
+            "\n".join(
+                [
+                    "ATOM      1  C1  LIG A   1       9.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "ATOM      2  C2  LIG A   1      10.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "END",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        payload = build_covalent_geometry_payload(
+            {
+                "run": {"run_id": "test-run"},
+                "target": {"receptor_path": str(receptor)},
+                "results": [
+                    {
+                        "rank": 1,
+                        "candidate_slug": "rank_001_x",
+                        "smiles": "C=CC(=O)N",
+                        "status": "redocked",
+                        "pose_records": [
+                            {"pose_rank": 1, "pose_path": str(far_pose), "docking_score": -9.0},
+                            {"pose_rank": 2, "pose_path": str(close_pose), "docking_score": -8.0},
+                        ],
+                        "mapping_audit": {"pose_checks": []},
+                        "reactive_geometry": {"attack_atom_serial_guess": 1, "reference_atom_serial_guess": 2},
+                    }
+                ],
+            },
+            max_distance=4.0,
+            min_angle=120.0,
+        )
+
+        result = payload["results"][0]
+        self.assertEqual(result["status"], "evaluated")
+        self.assertTrue(result["passes_geometry"])
+        self.assertEqual(result["pose_rank"], 2)
+        self.assertEqual(result["geometry_pass_pose_count"], 1)
+        self.assertEqual(result["evaluated_pose_count"], 2)
+        self.assertEqual(result["geometry_selection"], "best_docking_among_geometry_passes")
+
+    def test_compute_reference_pose_metrics_reports_local_overlap(self):
+        pose = self.root / "reference_pose_eval.pdbqt"
+        pose.write_text(
+            "\n".join(
+                [
+                    "ATOM      1  C1  LIG A   1       1.000   1.000   1.000  0.00  0.00    0.000 C",
+                    "ATOM      2  O1  LIG A   1       2.000   1.000   1.000  0.00  0.00    0.000 O",
+                    "END",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        metrics = compute_reference_pose_metrics(
+            [
+                {"name": "C1", "x": 1.0, "y": 1.0, "z": 1.0},
+                {"name": "O1", "x": 2.0, "y": 1.0, "z": 1.0},
+            ],
+            pose,
+        )
+
+        self.assertAlmostEqual(metrics["centroid_distance"], 0.0)
+        self.assertAlmostEqual(metrics["mean_nearest_reference_distance"], 0.0)
+        self.assertAlmostEqual(metrics["fraction_atoms_within_2A"], 1.0)
+
+    def test_build_reference_pose_payload_selects_closest_pose(self):
+        source_pdb = self.root / "6oim_source.pdb"
+        pose_good = self.root / "pose_good.pdbqt"
+        pose_bad = self.root / "pose_bad.pdbqt"
+        source_pdb.write_text(
+            "\n".join(
+                [
+                    "HETATM    1  C1  MOV A 303       1.000   1.000   1.000  1.00 20.00           C",
+                    "HETATM    2  O1  MOV A 303       2.000   1.000   1.000  1.00 20.00           O",
+                    "HETATM    3  O   HOH A 500       9.000   9.000   9.000  1.00 20.00           O",
+                    "END",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        pose_good.write_text(
+            "\n".join(
+                [
+                    "ATOM      1  C1  LIG A   1       1.100   1.000   1.000  0.00  0.00    0.000 C",
+                    "ATOM      2  O1  LIG A   1       2.100   1.000   1.000  0.00  0.00    0.000 O",
+                    "END",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        pose_bad.write_text(
+            "\n".join(
+                [
+                    "ATOM      1  C1  LIG A   1      10.000  10.000  10.000  0.00  0.00    0.000 C",
+                    "ATOM      2  O1  LIG A   1      11.000  10.000  10.000  0.00  0.00    0.000 O",
+                    "END",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        payload = build_reference_pose_payload(
+            {
+                "run": {"run_id": "test-run"},
+                "target": {
+                    "source_pdb_path": str(source_pdb),
+                    "reference_ligand_resname": "MOV",
+                },
+                "results": [
+                    {
+                        "rank": 1,
+                        "candidate_slug": "rank_001_x",
+                        "smiles": "CCO",
+                        "status": "redocked",
+                        "pose_records": [
+                            {"pose_rank": 1, "pose_path": str(pose_bad), "docking_score": -9.0},
+                            {"pose_rank": 2, "pose_path": str(pose_good), "docking_score": -8.0},
+                        ],
+                    }
+                ],
+            }
+        )
+
+        result = payload["results"][0]
+        self.assertEqual(result["status"], "evaluated")
+        self.assertEqual(result["pose_rank"], 2)
+        self.assertEqual(result["evaluated_pose_count"], 2)
+        self.assertEqual(payload["reference_ligand"]["residue_name"], "MOV")
+        self.assertLess(result["mean_nearest_reference_distance"], 0.2)
 
 
 if __name__ == "__main__":

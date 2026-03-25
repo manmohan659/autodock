@@ -580,12 +580,34 @@ def score_known_drugs(config: dict, receptor_pdbqt: str) -> str:
     center = (bs["center_x"], bs["center_y"], bs["center_z"])
     box_size = (bs["size_x"], bs["size_y"], bs["size_z"])
     exhaustiveness = config.get("docking", {}).get("exhaustiveness", 32)
+    num_modes = int(config.get("docking", {}).get("num_modes", 1))
+    scoring_cfg = config.get("scoring", {})
+    target_cfg = config.get("target", {})
+    pdb_id = target_cfg["pdb_id"].lower()
+    receptor_structure_path = os.path.join(RECEPTOR_DIR, f"{pdb_id}_clean.pdb")
+    if not os.path.exists(receptor_structure_path):
+        receptor_structure_path = os.path.join(RECEPTOR_DIR, f"{pdb_id}.pdb")
+    if not os.path.exists(receptor_structure_path):
+        receptor_structure_path = None
 
     results = {}
     for name, smiles in known.items():
         print(f"Reference: scoring {name}...")
-        result = score_molecule(smiles, receptor_pdbqt, center, box_size,
-                                exhaustiveness, random_seed=0)
+        result = score_molecule(
+            smiles,
+            receptor_pdbqt,
+            center,
+            box_size,
+            exhaustiveness,
+            random_seed=0,
+            num_modes=num_modes,
+            scoring_version=scoring_cfg.get("version", "legacy_v1"),
+            reactive_site=target_cfg.get("reactive_site"),
+            receptor_structure_path=receptor_structure_path,
+            reference_ligand_resname=target_cfg.get("reference_ligand_resname"),
+            orientation_params=scoring_cfg.get("orientation"),
+            reference_pose_params=scoring_cfg.get("reference_pose"),
+        )
         if result is not None:
             results[name] = result
             print(f"  composite_score: {result['composite_score']:.4f}")

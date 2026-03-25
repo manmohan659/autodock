@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
 from followup import (
+    build_pose_mapping_audit,
     infer_reactive_geometry,
     load_candidates_payload,
     load_target_context,
@@ -50,7 +51,7 @@ def main():
             target_context=target_context,
             random_seed=args.seed + candidate["rank"],
         )
-        reactive = infer_reactive_geometry(candidate["smiles"])
+        reactive = docked.get("reactive_geometry") or infer_reactive_geometry(candidate["smiles"])
         ligand_metadata_path = candidate_root / "ligand_metadata.json"
         ligand_metadata = {
             "rank": candidate["rank"],
@@ -58,9 +59,15 @@ def main():
             "smiles": candidate["smiles"],
             "warhead_type": candidate.get("warhead_type"),
             "reactive_geometry": reactive,
+            "mapping_status": docked.get("mapping_status"),
             "random_seed": args.seed + candidate["rank"],
         }
         write_json(ligand_metadata_path, ligand_metadata)
+        mapping_audit = build_pose_mapping_audit(
+            docked.get("ligand_input_path"),
+            docked.get("pose_records", []),
+            reactive,
+        )
 
         result = {
             "rank": candidate["rank"],
@@ -70,9 +77,13 @@ def main():
             "engine": docked.get("engine"),
             "docking_score": docked.get("docking_score"),
             "pose_path": docked.get("pose_path"),
+            "pose_bundle_path": docked.get("pose_bundle_path"),
+            "pose_records": docked.get("pose_records", []),
             "ligand_input_path": docked.get("ligand_input_path"),
             "warhead_type": candidate.get("warhead_type"),
             "reactive_geometry": reactive,
+            "mapping_status": docked.get("mapping_status"),
+            "mapping_audit": mapping_audit,
             "metadata_path": str(ligand_metadata_path.resolve()),
         }
         if docked.get("error"):
@@ -85,9 +96,16 @@ def main():
             [
                 (f"{candidate['candidate_slug']}_metadata", ligand_metadata_path),
                 (f"{candidate['candidate_slug']}_ligand", docked.get("ligand_input_path")),
-                (f"{candidate['candidate_slug']}_pose", docked.get("pose_path")),
+                (f"{candidate['candidate_slug']}_pose_bundle", docked.get("pose_bundle_path")),
             ]
         )
+        for pose_record in docked.get("pose_records", []):
+            extra_artifacts.append(
+                (
+                    f"{candidate['candidate_slug']}_pose_{pose_record.get('pose_rank')}",
+                    pose_record.get("pose_path"),
+                )
+            )
 
     stage_payload = {
         "generated_at": payload["generated_at"],
@@ -97,10 +115,13 @@ def main():
             "config_path": target_context["config_path"],
             "receptor_path": target_context["receptor_path"],
             "structure_path": target_context.get("structure_path"),
+            "source_pdb_path": target_context.get("source_pdb_path"),
             "reactive_site": target_context.get("reactive_site"),
+            "reference_ligand_resname": target_context.get("reference_ligand_resname"),
             "center": target_context["center"],
             "box_size": target_context["box_size"],
             "exhaustiveness": target_context["exhaustiveness"],
+            "num_modes": target_context["num_modes"],
         },
         "candidate_source": candidates_path,
         "results": results,
