@@ -36,6 +36,7 @@ from score import (
     compute_properties,
     compute_warhead_score,
     dock_prepared_ligand,
+    evaluate_pose_panel,
     prepare_ligand_for_docking,
     predict_herg_toxicity,
     score_molecule,
@@ -302,6 +303,8 @@ def _selectivity_result(
         "reference_ligand_resname": target.get("reference_ligand_resname"),
         "orientation_params": scoring_cfg.get("orientation"),
         "reference_pose_params": scoring_cfg.get("reference_pose"),
+        "orientation_weight": float((scoring_cfg.get("orientation") or {}).get("weight", 2.5)),
+        "reference_pose_weight": float((scoring_cfg.get("reference_pose") or {}).get("weight", 0.5)),
     }
     signature = inspect.signature(scorer)
     accepts_kwargs = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in signature.parameters.values())
@@ -870,6 +873,12 @@ def build_covalent_geometry_payload(
             entry["status"] = "missing_reactive_geometry"
             results.append(entry)
             continue
+        entry["mapping_status"] = reactive.get("mapping_status")
+        if reactive.get("attack_atom_serial") is None:
+            entry["status"] = "mapping_not_exact"
+            entry["mapping_audit"] = item.get("mapping_audit")
+            results.append(entry)
+            continue
         try:
             pose_metrics = []
             for pose_record in pose_records_from_item(item):
@@ -877,8 +886,8 @@ def build_covalent_geometry_payload(
                     receptor_pdbqt=target["receptor_path"],
                     receptor_structure_path=target.get("structure_path"),
                     pose_pdbqt=pose_record["pose_path"],
-                    attack_serial=reactive.get("attack_atom_serial") or reactive["attack_atom_serial_guess"],
-                    reference_serial=reactive.get("reference_atom_serial") or reactive.get("reference_atom_serial_guess"),
+                    attack_serial=reactive["attack_atom_serial"],
+                    reference_serial=reactive.get("reference_atom_serial"),
                     residue_name=resolved_residue_name,
                     residue_number=resolved_residue_number,
                     atom_name=resolved_atom_name,
@@ -1077,12 +1086,47 @@ def persist_redocked_pose(
         result["returncode"] = docked.get("returncode")
         result["pose_records"] = docked.get("pose_records", [])
         if docked.get("pose_records"):
-            valid_records = [record for record in docked["pose_records"] if record.get("docking_score") is not None]
-            if valid_records:
-                best_pose = min(valid_records, key=lambda record: record["docking_score"])
+            scoring_cfg = target_context.get("config", {}).get("scoring", {})
+            reference_context = None
+            if target_context.get("reference_ligand_resname") and target_context.get("source_pdb_path"):
+                try:
+                    reference_context = load_reference_ligand_context(
+                        target_context["source_pdb_path"],
+                        residue_name=target_context.get("reference_ligand_resname"),
+                    )
+                except Exception:
+                    reference_context = None
+            pose_panel = evaluate_pose_panel(
+                pose_records=docked.get("pose_records", []),
+                receptor_pdbqt=target_context["receptor_path"],
+                receptor_structure_path=target_context.get("structure_path"),
+                reactive_geometry=prepared.get("reactive_geometry"),
+                reactive_site=target_context.get("reactive_site"),
+                reference_context=reference_context,
+                scoring_version=scoring_cfg.get("version", "legacy_v1"),
+                orientation_params=scoring_cfg.get("orientation"),
+                reference_pose_params=scoring_cfg.get("reference_pose"),
+                orientation_weight=float((scoring_cfg.get("orientation") or {}).get("weight", 2.5)),
+                reference_pose_weight=float((scoring_cfg.get("reference_pose") or {}).get("weight", 0.5)),
+            )
+            result.update(
+                {
+                    "selected_pose_rank": pose_panel.get("selected_pose_rank"),
+                    "pose_count": pose_panel.get("pose_count"),
+                    "orientation_score": pose_panel.get("orientation_score"),
+                    "reference_pose_score": pose_panel.get("reference_pose_score"),
+                    "sg_distance": pose_panel.get("sg_distance"),
+                    "approach_angle_degrees": pose_panel.get("approach_angle_degrees"),
+                    "attack_atom_serial": pose_panel.get("attack_atom_serial"),
+                    "reference_atom_serial": pose_panel.get("reference_atom_serial"),
+                    "attack_mapping_distance": pose_panel.get("attack_mapping_distance"),
+                    "reference_mapping_distance": pose_panel.get("reference_mapping_distance"),
+                }
+            )
+            if pose_panel.get("selected_pose_path"):
                 result["status"] = "redocked"
-                result["docking_score"] = best_pose["docking_score"]
-                result["pose_path"] = best_pose["pose_path"]
+                result["docking_score"] = pose_panel.get("docking_score")
+                result["pose_path"] = pose_panel.get("selected_pose_path")
         return result
     except Exception as exc:
         stderr_path.write_text(str(exc), encoding="utf-8")

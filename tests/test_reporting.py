@@ -10,7 +10,7 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC_ROOT))
 
 from ledger import init_database, insert_cycle, insert_molecule_events, register_run
-from provenance import build_run_record, sha256_file
+from provenance import build_run_record, scoring_code_hash, sha256_file
 from reporting import build_run_report_data, validate_report_payload
 
 
@@ -32,6 +32,7 @@ class ReportingTests(unittest.TestCase):
                 {
                     "metadata": {
                         "config_hash": sha256_file(self.config_path),
+                        "scoring_code_hash": scoring_code_hash(),
                         "receptor_hash": sha256_file(self.receptor_path),
                         "git_sha": "deadbeef",
                     },
@@ -163,13 +164,13 @@ class ReportingTests(unittest.TestCase):
 
     def test_validate_report_payload_catches_summary_drift(self):
         report = {
-            "run": {"run_id": "x", "config_hash": "a", "receptor_hash": "b"},
+            "run": {"run_id": "x", "config_hash": "a", "scoring_code_hash": "s", "receptor_hash": "b"},
             "summary": {
                 "best_composite_score": 0.1,
                 "best_smiles": "foo",
                 "legacy_failure_sentinel_count": 0,
             },
-            "benchmarks": {"metadata": {"config_hash": "a", "receptor_hash": "b"}, "scores": {"sotorasib": {}}},
+            "benchmarks": {"metadata": {"config_hash": "a", "scoring_code_hash": "s", "receptor_hash": "b"}, "scores": {"sotorasib": {}}},
             "top_hits": [{"smiles": "bar", "composite": 0.2}],
         }
         errors = validate_report_payload(report)

@@ -21,6 +21,10 @@ from typing import Iterable
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SNAPSHOT_ROOT = PROJECT_ROOT.parent / "autodock_snapshots"
+SCORING_CODE_FILES = (
+    PROJECT_ROOT / "src" / "score.py",
+    PROJECT_ROOT / "src" / "pose_metrics.py",
+)
 
 
 def utc_now_iso() -> str:
@@ -188,6 +192,23 @@ def git_sha(project_root: str | os.PathLike | None = None) -> str | None:
     return None
 
 
+def scoring_code_hash(paths: Iterable[str | os.PathLike] | None = None) -> str:
+    files = []
+    for path in paths or SCORING_CODE_FILES:
+        resolved = Path(path).expanduser().resolve()
+        try:
+            display_path = str(resolved.relative_to(PROJECT_ROOT))
+        except ValueError:
+            display_path = str(resolved)
+        files.append(
+            {
+                "path": display_path,
+                "sha256": sha256_file(resolved),
+            }
+        )
+    return json_sha256({"files": files})
+
+
 def seed_everything(seed: int) -> None:
     import random
 
@@ -233,6 +254,7 @@ def build_run_record(
         "git_sha": git_sha(PROJECT_ROOT),
         "config_path": config_path,
         "config_hash": sha256_file(config_path),
+        "scoring_code_hash": scoring_code_hash(),
         "fragment_path": fragment_path,
         "fragment_hash": sha256_file(fragment_path),
         "receptor_path": receptor_path,
@@ -300,6 +322,7 @@ def refresh_snapshot_manifest(
             "run_id": run_record.get("run_id"),
             "git_sha": run_record.get("git_sha"),
             "config_hash": run_record.get("config_hash"),
+            "scoring_code_hash": run_record.get("scoring_code_hash"),
             "fragment_hash": run_record.get("fragment_hash"),
             "receptor_hash": run_record.get("receptor_hash"),
             "benchmark_hash": run_record.get("benchmark_hash"),

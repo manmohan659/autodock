@@ -620,17 +620,18 @@ def evaluate_pose_panel(
     orientation_weight: float = W_ORIENTATION,
     reference_pose_weight: float = W_REFERENCE_POSE,
 ) -> dict:
-    orientation_params = {**DEFAULT_ORIENTATION_PARAMS, **(orientation_params or {})}
-    reference_pose_params = {**DEFAULT_REFERENCE_POSE_PARAMS, **(reference_pose_params or {})}
+    orientation_params = dict(orientation_params or {})
+    reference_pose_params = dict(reference_pose_params or {})
+    orientation_params.pop("weight", None)
+    reference_pose_params.pop("weight", None)
+    orientation_params = {**DEFAULT_ORIENTATION_PARAMS, **orientation_params}
+    reference_pose_params = {**DEFAULT_REFERENCE_POSE_PARAMS, **reference_pose_params}
     reactive_site = reactive_site or {}
     pose_evaluations = []
 
-    attack_serial = reactive_geometry and (
-        reactive_geometry.get("attack_atom_serial") or reactive_geometry.get("attack_atom_serial_guess")
-    )
-    reference_serial = reactive_geometry and (
-        reactive_geometry.get("reference_atom_serial") or reactive_geometry.get("reference_atom_serial_guess")
-    )
+    # Only exact ligand-input-to-PDBQT atom mapping is trusted for geometry scoring.
+    attack_serial = reactive_geometry and reactive_geometry.get("attack_atom_serial")
+    reference_serial = reactive_geometry and reactive_geometry.get("reference_atom_serial")
 
     for pose in pose_records:
         docking_score = pose.get("docking_score")
@@ -1057,7 +1058,7 @@ def _resolve_reference_context(
     if not structure_path:
         return None
     try:
-        return load_reference_ligand_context(structure_path, reference_ligand_resname)
+        return load_reference_ligand_context(structure_path, residue_name=reference_ligand_resname)
     except Exception:
         return None
 
@@ -1129,10 +1130,10 @@ def score_molecule(smiles: str, receptor_pdbqt: str,
                     receptor_pdbqt,
                     center,
                     box_size,
-                    exhaustiveness,
-                    gpu_id,
+                    exhaustiveness=exhaustiveness,
                     random_seed=random_seed,
                     num_modes=effective_num_modes,
+                    output_path=os.path.join(tmpdir, "docked_poses.pdbqt"),
                 )
                 pose_panel = evaluate_pose_panel(
                     pose_records=docked.get("pose_records", []),

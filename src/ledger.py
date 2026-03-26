@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS runs (
     git_sha TEXT,
     config_path TEXT,
     config_hash TEXT,
+    scoring_code_hash TEXT,
     fragment_path TEXT,
     fragment_hash TEXT,
     receptor_path TEXT,
@@ -221,6 +222,8 @@ def init_database(db_path: str) -> None:
         conn.executescript(STRATEGY_LOG_SCHEMA)
 
         # Migrate legacy tables in place if they already exist.
+        if _table_exists(conn, "runs"):
+            _ensure_column(conn, "runs", "scoring_code_hash TEXT")
         if _table_exists(conn, "cycles"):
             _ensure_column(conn, "cycles", "run_id TEXT")
             _ensure_column(conn, "cycles", "seed INTEGER")
@@ -252,6 +255,7 @@ def register_run(db_path: str, run_record: dict) -> None:
         "git_sha": run_record.get("git_sha"),
         "config_path": run_record.get("config_path"),
         "config_hash": run_record.get("config_hash"),
+        "scoring_code_hash": run_record.get("scoring_code_hash"),
         "fragment_path": run_record.get("fragment_path"),
         "fragment_hash": run_record.get("fragment_hash"),
         "receptor_path": run_record.get("receptor_path"),
@@ -275,12 +279,12 @@ def register_run(db_path: str, run_record: dict) -> None:
         conn.execute(
             """
             INSERT INTO runs (
-                run_id, git_sha, config_path, config_hash, fragment_path, fragment_hash,
+                run_id, git_sha, config_path, config_hash, scoring_code_hash, fragment_path, fragment_hash,
                 receptor_path, receptor_hash, benchmark_path, benchmark_hash, seed,
                 snapshot_dir, manifest_path, manifest_hash, worker_seeds_json,
                 engine_versions_json, status, notes_json, created_at, updated_at
             ) VALUES (
-                :run_id, :git_sha, :config_path, :config_hash, :fragment_path, :fragment_hash,
+                :run_id, :git_sha, :config_path, :config_hash, :scoring_code_hash, :fragment_path, :fragment_hash,
                 :receptor_path, :receptor_hash, :benchmark_path, :benchmark_hash, :seed,
                 :snapshot_dir, :manifest_path, :manifest_hash, :worker_seeds_json,
                 :engine_versions_json, :status, :notes_json, :created_at, :updated_at
@@ -289,6 +293,7 @@ def register_run(db_path: str, run_record: dict) -> None:
                 git_sha=excluded.git_sha,
                 config_path=excluded.config_path,
                 config_hash=excluded.config_hash,
+                scoring_code_hash=excluded.scoring_code_hash,
                 fragment_path=excluded.fragment_path,
                 fragment_hash=excluded.fragment_hash,
                 receptor_path=excluded.receptor_path,

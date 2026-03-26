@@ -39,7 +39,7 @@ def build_run_report_data(db_path: str, run_id: str | None = None) -> dict:
                 SUM(CASE WHEN composite_score IS NOT NULL THEN 1 ELSE 0 END) AS scored_event_count,
                 SUM(CASE WHEN docking_score IS NOT NULL THEN 1 ELSE 0 END) AS docking_event_count,
                 SUM(CASE WHEN composite_score > 0 THEN 1 ELSE 0 END) AS positive_event_count,
-                SUM(CASE WHEN orientation_score IS NOT NULL THEN 1 ELSE 0 END) AS orientation_evaluated_count,
+                SUM(CASE WHEN sg_distance IS NOT NULL THEN 1 ELSE 0 END) AS orientation_evaluated_count,
                 SUM(
                     CASE WHEN sg_distance IS NOT NULL
                               AND approach_angle_degrees IS NOT NULL
@@ -145,6 +145,7 @@ def build_run_report_data(db_path: str, run_id: str | None = None) -> dict:
             "run_id": run_record["run_id"],
             "git_sha": run_record.get("git_sha"),
             "config_hash": run_record.get("config_hash"),
+            "scoring_code_hash": run_record.get("scoring_code_hash"),
             "fragment_hash": run_record.get("fragment_hash"),
             "receptor_hash": run_record.get("receptor_hash"),
             "benchmark_hash": run_record.get("benchmark_hash"),
@@ -208,10 +209,14 @@ def validate_report_payload(report: dict) -> list[str]:
         errors.append("Run metadata is missing run_id.")
     if not run_meta.get("config_hash"):
         errors.append("Run metadata is missing config_hash.")
+    if not run_meta.get("scoring_code_hash"):
+        errors.append("Run metadata is missing scoring_code_hash.")
     if not run_meta.get("receptor_hash"):
         errors.append("Run metadata is missing receptor_hash.")
     if benchmark_meta.get("config_hash") and run_meta.get("config_hash") != benchmark_meta.get("config_hash"):
         errors.append("Benchmark manifest config_hash does not match run config_hash.")
+    if benchmark_meta.get("scoring_code_hash") and run_meta.get("scoring_code_hash") != benchmark_meta.get("scoring_code_hash"):
+        errors.append("Benchmark manifest scoring_code_hash does not match run scoring_code_hash.")
     if benchmark_meta.get("receptor_hash") and run_meta.get("receptor_hash") != benchmark_meta.get("receptor_hash"):
         errors.append("Benchmark manifest receptor_hash does not match run receptor_hash.")
 
