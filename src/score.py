@@ -1223,6 +1223,12 @@ def score_batch(smiles_list: list, receptor_pdbqt: str,
     Returns list of result dicts (None for invalid SMILES).
     """
     effective_num_modes = max(1, int(num_modes))
+    # Pose-aware mode requires per-molecule docking -> pose panel -> reranking,
+    # so we fall back to sequential score_molecule() calls.  The worker's
+    # run_one_cycle() already handles batch docking separately; this path is
+    # only hit by callers that use score_batch() directly (e.g. follow-up
+    # selectivity screening).  Batch GPU docking + post-hoc panel evaluation
+    # can be added here as a future optimisation.
     if scoring_version == SCORING_VERSION_POSE_AWARE or effective_num_modes > 1:
         return [
             score_molecule(

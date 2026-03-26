@@ -364,6 +364,34 @@ class FollowupTests(unittest.TestCase):
         self.assertTrue(Path(pose_records[0]["pose_path"]).exists())
         self.assertTrue(Path(pose_records[1]["pose_path"]).exists())
 
+    def test_materialize_pose_records_splits_model_marker_bundle(self):
+        bundle = self.root / "model_bundle.pdbqt"
+        output_dir = self.root / "model_poses"
+        bundle.write_text(
+            "\n".join(
+                [
+                    "MODEL 1",
+                    "REMARK VINA RESULT:      -8.5      0.0      0.0",
+                    "ATOM      1  C1  LIG A   1       1.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "ENDMDL",
+                    "MODEL 2",
+                    "REMARK VINA RESULT:      -7.0      0.0      0.0",
+                    "ATOM      1  C1  LIG A   1       2.000   0.000   0.000  0.00  0.00    0.000 C",
+                    "ENDMDL",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        pose_records = materialize_pose_records(bundle, output_dir)
+
+        self.assertEqual(len(pose_records), 2)
+        self.assertAlmostEqual(pose_records[0]["docking_score"], -8.5)
+        self.assertAlmostEqual(pose_records[1]["docking_score"], -7.0)
+        self.assertTrue(Path(pose_records[0]["pose_path"]).exists())
+        self.assertTrue(Path(pose_records[1]["pose_path"]).exists())
+
     def test_build_pose_mapping_audit_handles_missing_ligand_input(self):
         pose = self.root / "pose_mapping.pdbqt"
         pose.write_text(

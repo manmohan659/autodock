@@ -517,6 +517,20 @@ def run_one_cycle(
     wall_time = time.time() - t_start
     diversity = population_diversity(population)
 
+    # Summarise mapping status across the cycle so operators can gauge
+    # whether the 0.25 A coordinate-matching tolerance is appropriate.
+    mapping_counts: dict[str | None, int] = {}
+    for ev in event_rows:
+        status = ev.get("mapping_status")
+        mapping_counts[status] = mapping_counts.get(status, 0) + 1
+    mapping_failed = mapping_counts.get("mapping_failed", 0)
+    mapping_total = sum(v for k, v in mapping_counts.items() if k is not None)
+    if mapping_total > 0:
+        fail_pct = 100.0 * mapping_failed / mapping_total
+        print(f"  [Worker {gpu_id}] mapping stats: {dict(mapping_counts)}")
+        if fail_pct > 20.0:
+            print(f"  [Worker {gpu_id}] WARNING: {fail_pct:.0f}% of mappings failed — consider reviewing coordinate tolerance")
+
     insert_molecule_events(db_path, event_rows)
     ledger_insert_cycle(
         db_path,
@@ -541,6 +555,7 @@ def run_one_cycle(
         "best_smiles": best_smiles,
         "population_diversity": diversity,
         "wall_time_seconds": wall_time,
+        "mapping_status_counts": mapping_counts,
     }
 
     return population, best_score, best_smiles, stats
