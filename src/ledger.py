@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS runs (
     git_sha TEXT,
     config_path TEXT,
     config_hash TEXT,
+    scoring_code_hash TEXT,
     fragment_path TEXT,
     fragment_hash TEXT,
     receptor_path TEXT,
@@ -59,6 +60,17 @@ CREATE TABLE IF NOT EXISTS molecule_events (
     mw REAL,
     herg_toxicity REAL,
     warhead_score REAL,
+    selected_pose_rank INTEGER,
+    pose_count INTEGER,
+    orientation_score REAL,
+    reference_pose_score REAL,
+    sg_distance REAL,
+    approach_angle_degrees REAL,
+    mapping_status TEXT,
+    attack_atom_serial INTEGER,
+    reference_atom_serial INTEGER,
+    attack_mapping_distance REAL,
+    reference_mapping_distance REAL,
     warhead_type TEXT,
     has_warhead INTEGER,
     tpsa REAL,
@@ -135,6 +147,17 @@ SELECT
     mw,
     herg_toxicity,
     warhead_score,
+    selected_pose_rank,
+    pose_count,
+    orientation_score,
+    reference_pose_score,
+    sg_distance,
+    approach_angle_degrees,
+    mapping_status,
+    attack_atom_serial,
+    reference_atom_serial,
+    attack_mapping_distance,
+    reference_mapping_distance,
     warhead_type,
     has_warhead,
     tpsa,
@@ -199,11 +222,25 @@ def init_database(db_path: str) -> None:
         conn.executescript(STRATEGY_LOG_SCHEMA)
 
         # Migrate legacy tables in place if they already exist.
+        if _table_exists(conn, "runs"):
+            _ensure_column(conn, "runs", "scoring_code_hash TEXT")
         if _table_exists(conn, "cycles"):
             _ensure_column(conn, "cycles", "run_id TEXT")
             _ensure_column(conn, "cycles", "seed INTEGER")
         if _table_exists(conn, "strategy_log"):
             _ensure_column(conn, "strategy_log", "run_id TEXT")
+        if _table_exists(conn, "molecule_events"):
+            _ensure_column(conn, "molecule_events", "selected_pose_rank INTEGER")
+            _ensure_column(conn, "molecule_events", "pose_count INTEGER")
+            _ensure_column(conn, "molecule_events", "orientation_score REAL")
+            _ensure_column(conn, "molecule_events", "reference_pose_score REAL")
+            _ensure_column(conn, "molecule_events", "sg_distance REAL")
+            _ensure_column(conn, "molecule_events", "approach_angle_degrees REAL")
+            _ensure_column(conn, "molecule_events", "mapping_status TEXT")
+            _ensure_column(conn, "molecule_events", "attack_atom_serial INTEGER")
+            _ensure_column(conn, "molecule_events", "reference_atom_serial INTEGER")
+            _ensure_column(conn, "molecule_events", "attack_mapping_distance REAL")
+            _ensure_column(conn, "molecule_events", "reference_mapping_distance REAL")
 
         conn.execute("DROP VIEW IF EXISTS molecule_best_per_run")
         conn.executescript(BEST_PER_RUN_VIEW)
@@ -218,6 +255,7 @@ def register_run(db_path: str, run_record: dict) -> None:
         "git_sha": run_record.get("git_sha"),
         "config_path": run_record.get("config_path"),
         "config_hash": run_record.get("config_hash"),
+        "scoring_code_hash": run_record.get("scoring_code_hash"),
         "fragment_path": run_record.get("fragment_path"),
         "fragment_hash": run_record.get("fragment_hash"),
         "receptor_path": run_record.get("receptor_path"),
@@ -241,12 +279,12 @@ def register_run(db_path: str, run_record: dict) -> None:
         conn.execute(
             """
             INSERT INTO runs (
-                run_id, git_sha, config_path, config_hash, fragment_path, fragment_hash,
+                run_id, git_sha, config_path, config_hash, scoring_code_hash, fragment_path, fragment_hash,
                 receptor_path, receptor_hash, benchmark_path, benchmark_hash, seed,
                 snapshot_dir, manifest_path, manifest_hash, worker_seeds_json,
                 engine_versions_json, status, notes_json, created_at, updated_at
             ) VALUES (
-                :run_id, :git_sha, :config_path, :config_hash, :fragment_path, :fragment_hash,
+                :run_id, :git_sha, :config_path, :config_hash, :scoring_code_hash, :fragment_path, :fragment_hash,
                 :receptor_path, :receptor_hash, :benchmark_path, :benchmark_hash, :seed,
                 :snapshot_dir, :manifest_path, :manifest_hash, :worker_seeds_json,
                 :engine_versions_json, :status, :notes_json, :created_at, :updated_at
@@ -255,6 +293,7 @@ def register_run(db_path: str, run_record: dict) -> None:
                 git_sha=excluded.git_sha,
                 config_path=excluded.config_path,
                 config_hash=excluded.config_hash,
+                scoring_code_hash=excluded.scoring_code_hash,
                 fragment_path=excluded.fragment_path,
                 fragment_hash=excluded.fragment_hash,
                 receptor_path=excluded.receptor_path,
@@ -362,6 +401,17 @@ def insert_molecule_events(db_path: str, events: list[dict]) -> None:
                 event.get("mw"),
                 event.get("herg_toxicity"),
                 event.get("warhead_score"),
+                event.get("selected_pose_rank"),
+                event.get("pose_count"),
+                event.get("orientation_score"),
+                event.get("reference_pose_score"),
+                event.get("sg_distance"),
+                event.get("approach_angle_degrees"),
+                event.get("mapping_status"),
+                event.get("attack_atom_serial"),
+                event.get("reference_atom_serial"),
+                event.get("attack_mapping_distance"),
+                event.get("reference_mapping_distance"),
                 event.get("warhead_type"),
                 int(bool(event.get("has_warhead"))) if event.get("has_warhead") is not None else None,
                 event.get("tpsa"),
@@ -381,9 +431,13 @@ def insert_molecule_events(db_path: str, events: list[dict]) -> None:
             INSERT INTO molecule_events (
                 run_id, worker_id, cycle_id, generation_id, event_status, smiles, selfies,
                 composite_score, docking_score, qed, sa_score, lipinski_violations, logp,
-                mw, herg_toxicity, warhead_score, warhead_type, has_warhead, tpsa, hba,
-                hbd, rotatable_bonds, rings, num_heavy_atoms, timestamp
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                mw, herg_toxicity, warhead_score, selected_pose_rank, pose_count,
+                orientation_score, reference_pose_score, sg_distance, approach_angle_degrees,
+                mapping_status, attack_atom_serial, reference_atom_serial,
+                attack_mapping_distance, reference_mapping_distance, warhead_type,
+                has_warhead, tpsa, hba, hbd, rotatable_bonds, rings, num_heavy_atoms,
+                timestamp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             rows,
         )

@@ -14,6 +14,7 @@ import os
 import sys
 import json
 import time
+import math
 import pickle
 import argparse
 import tempfile
@@ -23,9 +24,8 @@ from typing import Optional
 
 import yaml
 import requests
-import numpy as np
 
-from provenance import collect_engine_versions, git_sha, sha256_file
+from provenance import collect_engine_versions, git_sha, scoring_code_hash, sha256_file
 
 # ---------------------------------------------------------------------------
 # Constants (fixed, do not modify)
@@ -248,7 +248,7 @@ def _simple_pdb_to_pdbqt(pdb_path: str, pdbqt_path: str):
         ad_type = ad_type_map.get(elem, elem)
         try:
             charge = float(atom.GetDoubleProp("_GasteigerCharge"))
-            if np.isnan(charge):
+            if math.isnan(charge):
                 charge = 0.0
         except Exception:
             charge = 0.0
@@ -563,6 +563,7 @@ def score_known_drugs(config: dict, receptor_pdbqt: str) -> str:
     config_path = config.get("_config_path")
     current_config_hash = sha256_file(config_path)
     current_receptor_hash = sha256_file(receptor_pdbqt)
+    current_scoring_hash = scoring_code_hash()
 
     if os.path.exists(ref_path):
         try:
@@ -570,6 +571,7 @@ def score_known_drugs(config: dict, receptor_pdbqt: str) -> str:
             if (
                 existing.get("metadata", {}).get("config_hash") == current_config_hash
                 and existing.get("metadata", {}).get("receptor_hash") == current_receptor_hash
+                and existing.get("metadata", {}).get("scoring_code_hash") == current_scoring_hash
             ):
                 print(f"Reference: scores already computed at {ref_path}")
                 return ref_path
@@ -580,12 +582,38 @@ def score_known_drugs(config: dict, receptor_pdbqt: str) -> str:
     center = (bs["center_x"], bs["center_y"], bs["center_z"])
     box_size = (bs["size_x"], bs["size_y"], bs["size_z"])
     exhaustiveness = config.get("docking", {}).get("exhaustiveness", 32)
+    num_modes = int(config.get("docking", {}).get("num_modes", 1))
+    scoring_cfg = config.get("scoring", {})
+    orientation_cfg = scoring_cfg.get("orientation") or {}
+    reference_pose_cfg = scoring_cfg.get("reference_pose") or {}
+    target_cfg = config.get("target", {})
+    pdb_id = target_cfg["pdb_id"].lower()
+    receptor_structure_path = os.path.join(RECEPTOR_DIR, f"{pdb_id}_clean.pdb")
+    if not os.path.exists(receptor_structure_path):
+        receptor_structure_path = os.path.join(RECEPTOR_DIR, f"{pdb_id}.pdb")
+    if not os.path.exists(receptor_structure_path):
+        receptor_structure_path = None
 
     results = {}
     for name, smiles in known.items():
         print(f"Reference: scoring {name}...")
-        result = score_molecule(smiles, receptor_pdbqt, center, box_size,
-                                exhaustiveness, random_seed=0)
+        result = score_molecule(
+            smiles,
+            receptor_pdbqt,
+            center,
+            box_size,
+            exhaustiveness,
+            random_seed=0,
+            num_modes=num_modes,
+            scoring_version=scoring_cfg.get("version", "legacy_v1"),
+            reactive_site=target_cfg.get("reactive_site"),
+            receptor_structure_path=receptor_structure_path,
+            reference_ligand_resname=target_cfg.get("reference_ligand_resname"),
+            orientation_params=orientation_cfg,
+            reference_pose_params=reference_pose_cfg,
+            orientation_weight=float(orientation_cfg.get("weight", 2.5)),
+            reference_pose_weight=float(reference_pose_cfg.get("weight", 0.5)),
+        )
         if result is not None:
             results[name] = result
             print(f"  composite_score: {result['composite_score']:.4f}")
@@ -601,6 +629,7 @@ def score_known_drugs(config: dict, receptor_pdbqt: str) -> str:
             "git_sha": git_sha(PROJECT_ROOT),
             "config_path": config_path,
             "config_hash": current_config_hash,
+            "scoring_code_hash": current_scoring_hash,
             "receptor_path": receptor_pdbqt,
             "receptor_hash": current_receptor_hash,
             "engine_versions": collect_engine_versions(),

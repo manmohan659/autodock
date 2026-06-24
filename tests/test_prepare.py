@@ -1,14 +1,18 @@
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC_ROOT))
 
-from prepare import _simple_pdb_to_pdbqt, _validate_receptor_pdbqt
+import prepare as prepare_module
+from prepare import _simple_pdb_to_pdbqt, _validate_receptor_pdbqt, score_known_drugs
+from provenance import scoring_code_hash, sha256_file
 
 
 class PrepareTests(unittest.TestCase):
@@ -73,6 +77,71 @@ class PrepareTests(unittest.TestCase):
         pdbqt_path.write_text("\n".join(lines) + "\nEND\n", encoding="utf-8")
 
         _validate_receptor_pdbqt(str(pdbqt_path))
+
+    def test_score_known_drugs_invalidates_cached_manifest_when_scoring_code_changes(self):
+        receptor_dir = self.root / "receptor"
+        receptor_dir.mkdir()
+        receptor_pdbqt = receptor_dir / "6oim.pdbqt"
+        receptor_pdbqt.write_text("RECEPTOR", encoding="utf-8")
+        config_path = self.root / "config.yaml"
+        config_path.write_text("target: {name: KRAS_G12C, pdb_id: 6OIM}\n", encoding="utf-8")
+        cached_manifest = receptor_dir / "reference_scores.json"
+        cached_manifest.write_text(
+            json.dumps(
+                {
+                    "metadata": {
+                        "config_hash": sha256_file(config_path),
+                        "receptor_hash": sha256_file(receptor_pdbqt),
+                        "scoring_code_hash": "outdated-scoring-hash",
+                    },
+                    "scores": {"old": {"composite_score": 0.1}},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        config = {
+            "_config_path": str(config_path),
+            "binding_site": {
+                "center_x": 0.0,
+                "center_y": 0.0,
+                "center_z": 0.0,
+                "size_x": 10.0,
+                "size_y": 10.0,
+                "size_z": 10.0,
+            },
+            "docking": {"exhaustiveness": 8, "num_modes": 2},
+            "scoring": {"version": "pose_aware_v1"},
+            "target": {
+                "name": "KRAS_G12C",
+                "pdb_id": "6OIM",
+                "reactive_site": {"residue_name": "CYS", "residue_number": 12, "atom_name": "SG"},
+                "reference_ligand_resname": "MOV",
+            },
+            "known_drugs": {"sotorasib": "C=CC(=O)N"},
+        }
+
+        with (
+            mock.patch.object(prepare_module, "RECEPTOR_DIR", str(receptor_dir)),
+            mock.patch.object(
+                prepare_module,
+                "score_molecule",
+                create=True,
+                return_value={
+                    "smiles": "C=CC(=O)N",
+                    "composite_score": 0.5,
+                    "docking_score": -7.0,
+                    "qed": 0.4,
+                    "sa_score": 2.5,
+                },
+            ),
+        ):
+            with mock.patch.dict(sys.modules, {"score": mock.Mock(score_molecule=prepare_module.score_molecule)}):
+                output_path = score_known_drugs(config, str(receptor_pdbqt))
+
+        payload = json.loads(Path(output_path).read_text(encoding="utf-8"))
+        self.assertEqual(payload["metadata"]["scoring_code_hash"], scoring_code_hash())
+        self.assertIn("sotorasib", payload["scores"])
 
 
 if __name__ == "__main__":

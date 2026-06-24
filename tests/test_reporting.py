@@ -10,7 +10,7 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC_ROOT))
 
 from ledger import init_database, insert_cycle, insert_molecule_events, register_run
-from provenance import build_run_record, sha256_file
+from provenance import build_run_record, scoring_code_hash, sha256_file
 from reporting import build_run_report_data, validate_report_payload
 
 
@@ -32,6 +32,7 @@ class ReportingTests(unittest.TestCase):
                 {
                     "metadata": {
                         "config_hash": sha256_file(self.config_path),
+                        "scoring_code_hash": scoring_code_hash(),
                         "receptor_hash": sha256_file(self.receptor_path),
                         "git_sha": "deadbeef",
                     },
@@ -88,6 +89,13 @@ class ReportingTests(unittest.TestCase):
                     "qed": 0.4,
                     "sa_score": 3.0,
                     "mw": 46.0,
+                    "selected_pose_rank": 1,
+                    "pose_count": 3,
+                    "orientation_score": 0.35,
+                    "reference_pose_score": 0.4,
+                    "sg_distance": 4.2,
+                    "approach_angle_degrees": 88.0,
+                    "mapping_status": "exact_coordinate_match",
                 },
                 {
                     "run_id": "test-run",
@@ -102,6 +110,13 @@ class ReportingTests(unittest.TestCase):
                     "qed": 0.7,
                     "sa_score": 2.0,
                     "mw": 46.0,
+                    "selected_pose_rank": 2,
+                    "pose_count": 9,
+                    "orientation_score": 0.91,
+                    "reference_pose_score": 0.78,
+                    "sg_distance": 3.2,
+                    "approach_angle_degrees": 152.0,
+                    "mapping_status": "exact_coordinate_match",
                 },
                 {
                     "run_id": "test-run",
@@ -135,21 +150,27 @@ class ReportingTests(unittest.TestCase):
         self.assertEqual(report["summary"]["total_event_count"], 3)
         self.assertEqual(report["summary"]["total_scored_events"], 3)
         self.assertEqual(report["summary"]["total_docking_events"], 2)
+        self.assertEqual(report["summary"]["orientation_evaluated_count"], 2)
+        self.assertEqual(report["summary"]["geometry_ready_count"], 1)
         self.assertEqual(report["summary"]["best_smiles"], "CCO")
         self.assertEqual(report["summary"]["best_composite_score"], 0.9)
+        self.assertEqual(report["summary"]["best_orientation_score"], 0.91)
         self.assertEqual(report["top_hits"][0]["composite"], 0.9)
+        self.assertEqual(report["top_hits"][0]["selected_pose_rank"], 2)
+        self.assertEqual(report["top_hits"][0]["pose_count"], 9)
+        self.assertEqual(report["top_hits"][0]["mapping_status"], "exact_coordinate_match")
         self.assertEqual(report["summary"]["unique_canonical_smiles"], 2)
         self.assertEqual(validate_report_payload(report), [])
 
     def test_validate_report_payload_catches_summary_drift(self):
         report = {
-            "run": {"run_id": "x", "config_hash": "a", "receptor_hash": "b"},
+            "run": {"run_id": "x", "config_hash": "a", "scoring_code_hash": "s", "receptor_hash": "b"},
             "summary": {
                 "best_composite_score": 0.1,
                 "best_smiles": "foo",
                 "legacy_failure_sentinel_count": 0,
             },
-            "benchmarks": {"metadata": {"config_hash": "a", "receptor_hash": "b"}, "scores": {"sotorasib": {}}},
+            "benchmarks": {"metadata": {"config_hash": "a", "scoring_code_hash": "s", "receptor_hash": "b"}, "scores": {"sotorasib": {}}},
             "top_hits": [{"smiles": "bar", "composite": 0.2}],
         }
         errors = validate_report_payload(report)
